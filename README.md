@@ -80,6 +80,8 @@ make check        # lint, govulncheck and tests, as CI runs them
 
 `TEST_AMQP_URL` and `TEST_POSTGRES_URL` point the tests at running servers instead of containers. The database behind `TEST_POSTGRES_URL` is wiped.
 
+CI compares the shared section of `CLAUDE.md` with the TMD root's copy. The TMD repository is private, so the check reads it with the Actions secret `TMD_ROOT_TOKEN`, a fine-grained token that can only read Nils-witt/TMD's contents.
+
 ## Releasing
 
 Tag the commit `vX.Y.Z` and push the tag: Go fetches the module from the tag, and the release workflow publishes the release notes. Services then update with `go get nilswitt.dev/tmd-kit@vX.Y.Z`.

@@ -66,10 +66,25 @@ jobs:
       - uses: actions/checkout@v7
       # The section between "## TMD: shared instructions" and
       # "<!-- END TMD SHARED -->" must match the TMD root's copy.
+      # TMD is private: TMD_ROOT_TOKEN is a fine-grained token that can only
+      # read its contents. Dependabot runs don't get Actions secrets, and its
+      # pull requests never touch CLAUDE.md, so they skip the comparison.
       - name: Compare with the TMD root
+        env:
+          TOKEN: ${{ secrets.TMD_ROOT_TOKEN }}
+          ACTOR: ${{ github.actor }}
         run: |
           shared() { sed -n '/^## TMD: shared instructions$/,/^<!-- END TMD SHARED -->$/p' "$1"; }
-          curl -fsSL https://raw.githubusercontent.com/Nils-witt/TMD/main/CLAUDE.md -o "$RUNNER_TEMP/root.md"
+          if [ -z "$TOKEN" ]; then
+            if [ "$ACTOR" = "dependabot[bot]" ]; then
+              echo "::notice::no TMD_ROOT_TOKEN in Dependabot runs; skipping the comparison"
+              exit 0
+            fi
+            echo "::error::the TMD_ROOT_TOKEN secret is missing: a token that can read Nils-witt/TMD's contents"
+            exit 1
+          fi
+          curl -fsSL -H "Authorization: Bearer $TOKEN" -H "Accept: application/vnd.github.raw" \
+            "https://api.github.com/repos/Nils-witt/TMD/contents/CLAUDE.md?ref=main" -o "$RUNNER_TEMP/root.md"
           if [ -z "$(shared CLAUDE.md)" ]; then
             echo "::error file=CLAUDE.md::no shared TMD section found"
             exit 1
