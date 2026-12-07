@@ -1,0 +1,10 @@
+# Secret scanning for the pre-commit hook (gitleaks picks this file up from
+# the repository root): gitleaks' default rules plus the TMD token format.
+[extend]
+useDefault = true
+
+[[rules]]
+id = "tmd-token"
+description = "TMD static API or MCP token (tmd-kit tokens)"
+regex = '''\btmd_[a-z][a-z0-9-]{0,62}_(?:api|mcp)_[0-9A-Za-z]{43}\b'''
+keywords = ["tmd_"]

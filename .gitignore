@@ -1,0 +1,17 @@
+# TMD base: build output, coverage, IDE and OS files, local config
+bin/
+dist/
+coverage.out
+*.iml
+.idea/
+.env
+node_modules/
+__pycache__/
+.DS_Store
+
+# Local config other than the example
+.env.*
+!.env.example
+
+# Test binaries
+*.test

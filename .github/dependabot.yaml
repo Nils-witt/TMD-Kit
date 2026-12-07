@@ -1,0 +1,20 @@
+version: 2
+updates:
+  # Go modules; the testcontainers and golang.org/x families move together.
+  - package-ecosystem: gomod
+    directory: /
+    schedule:
+      interval: daily
+    groups:
+      testcontainers:
+        patterns: ["github.com/testcontainers/*"]
+      golang-x:
+        patterns: ["golang.org/x/*"]
+
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: daily
+    groups:
+      actions:
+        patterns: ["*"]

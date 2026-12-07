@@ -1,0 +1,24 @@
+name: Release
+
+# tmd-kit is a library: a v* tag is the release, and Go fetches it from the
+# tag. This only publishes GitHub release notes for it; there are no binaries.
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: read
+
+jobs:
+  release:
+    name: GitHub release
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - name: Create the release with generated notes
+        run: gh release create "$TAG" --repo "$REPO" --title "$TAG" --generate-notes --verify-tag
+        env:
+          TAG: ${{ github.ref_name }}
+          REPO: ${{ github.repository }}
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}

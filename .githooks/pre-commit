@@ -1,0 +1,140 @@
+#!/usr/bin/env bash
+# Pre-commit hook. Enable with: make hooks
+# Skip once with: git commit --no-verify
+set -uo pipefail
+
+ROOT=$(git rev-parse --show-toplevel)
+cd "$ROOT" || exit 1
+
+# Files above this size (bytes) are rejected.
+MAX_FILE_SIZE=$((1024 * 1024))
+
+red()   { printf '\033[31m%s\033[0m\n' "$*"; }
+green() { printf '\033[32m%s\033[0m\n' "$*"; }
+step()  { printf '\033[1m▸ %s\033[0m\n' "$*"; }
+
+failed=0
+fail() { red "  ✗ $*"; failed=1; }
+
+# Staged files (added, copied, modified, renamed), NUL-safe.
+staged=()
+while IFS= read -r -d '' f; do staged+=("$f"); done \
+	< <(git diff --cached --name-only --diff-filter=ACMR -z)
+
+if [ ${#staged[@]} -eq 0 ]; then
+	exit 0
+fi
+
+go_changed=0
+yaml_files=()
+for f in "${staged[@]}"; do
+	case "$f" in
+		*.go | go.mod | go.sum | *.tmpl | .golangci.yaml) go_changed=1 ;;
+	esac
+	case "$f" in
+		*.yml | *.yaml) yaml_files+=("$f") ;;
+	esac
+done
+
+# ---------------------------------------------------------------- hygiene ---
+step "hygiene"
+
+# Trailing whitespace, whitespace errors and leftover conflict markers.
+if ! git diff --cached --check >/dev/null; then
+	git diff --cached --check | sed 's/^/    /'
+	fail "whitespace errors or conflict markers (see above)"
+fi
+
+for f in "${staged[@]}"; do
+	# Ignore binary files (git's numstat shows "-" for them).
+	if [ "$(git diff --cached --numstat -- "$f" | cut -f1)" = "-" ]; then
+		binary=1
+	else
+		binary=0
+	fi
+
+	size=$(git cat-file -s ":$f" 2>/dev/null || echo 0)
+	if [ "$size" -gt "$MAX_FILE_SIZE" ]; then
+		fail "$f is larger than $((MAX_FILE_SIZE / 1024)) KiB"
+	fi
+
+	if [ "$binary" -eq 0 ] && [ "$size" -gt 0 ] && [ -n "$(git cat-file -p ":$f" | tail -c1)" ]; then
+		fail "$f: missing newline at end of file"
+	fi
+done
+
+if [ ${#yaml_files[@]} -gt 0 ]; then
+	tmp=$(mktemp -d)
+	trap 'rm -rf "$tmp"' EXIT
+	tmp_paths=()
+	for f in "${yaml_files[@]}"; do
+		mkdir -p "$tmp/$(dirname "$f")"
+		git show ":$f" > "$tmp/$f"
+		tmp_paths+=("$tmp/$f")
+	done
+	if ! go run ./tools/yamlcheck "${tmp_paths[@]}" 2>&1 | sed -e "s|$tmp/||" -e 's/^/    /'; then
+		fail "invalid YAML"
+	fi
+fi
+
+# ---------------------------------------------------------------- secrets ---
+step "secrets"
+
+for f in "${staged[@]}"; do
+	case "$(basename "$f")" in
+		.env | .env.*) [ "$(basename "$f")" != ".env.example" ] && fail "$f: env files must not be committed" ;;
+		*.pem | *.key | *.p12 | *.pfx | id_rsa | id_ed25519) fail "$f: looks like a private key file" ;;
+	esac
+done
+
+if command -v gitleaks >/dev/null 2>&1; then
+	if ! gitleaks git --pre-commit --staged --redact --no-banner --log-level warn; then
+		fail "gitleaks found potential secrets"
+	fi
+else
+	echo "    (gitleaks not installed, using built-in patterns; brew install gitleaks for full scanning)"
+	pattern='-----BEGIN ([A-Z]+ )?PRIVATE KEY-----|AKIA[0-9A-Z]{16}|gh[pousr]_[A-Za-z0-9]{36}|xox[baprs]-[A-Za-z0-9-]{10,}|eyJ[A-Za-z0-9_-]{10,}\.eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}'
+	if hits=$(git diff --cached -U0 --no-color | grep -E '^\+[^+]' | grep -E -- "$pattern"); then
+		echo "$hits" | cut -c1-120 | sed 's/^/    /'
+		fail "possible secret in staged changes"
+	fi
+fi
+
+# --------------------------------------------------------------------- go ---
+# Note: Go checks run on the working tree. With partially staged files
+# they may see unstaged changes.
+if [ "$go_changed" -eq 1 ]; then
+	step "go mod tidy"
+	if ! go mod tidy -diff >/dev/null 2>&1; then
+		fail "go.mod/go.sum not tidy (run: go mod tidy)"
+	fi
+
+	step "format"
+	go_files=()
+	for f in "${staged[@]}"; do
+		[[ "$f" == *.go ]] && [ -f "$f" ] && go_files+=("$f")
+	done
+	if [ ${#go_files[@]} -gt 0 ]; then
+		if ! golangci-lint fmt --diff "${go_files[@]}" >/dev/null 2>&1; then
+			golangci-lint fmt --diff "${go_files[@]}" 2>&1 | head -40 | sed 's/^/    /'
+			fail "unformatted Go files (run: make fmt)"
+		fi
+	fi
+
+	step "lint"
+	if ! golangci-lint run 2>&1 | sed 's/^/    /'; then
+		fail "golangci-lint reported issues"
+	fi
+
+	step "test"
+	if ! go test -short -count=1 ./... 2>&1 | grep -v 'no test files' | sed 's/^/    /'; then
+		fail "tests failed"
+	fi
+fi
+
+echo
+if [ "$failed" -ne 0 ]; then
+	red "pre-commit failed. Fix the issues above or skip once with: git commit --no-verify"
+	exit 1
+fi
+green "pre-commit passed"

@@ -1,0 +1,80 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  test:
+    name: Test
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+          # Caches GOMODCACHE and GOCACHE, keyed on go.sum.
+          cache: true
+          cache-dependency-path: go.sum
+      - run: go mod verify
+      - run: go mod tidy -diff
+      - run: go build ./...
+      # The PostgreSQL and RabbitMQ tests start containers on the
+      # runner's Docker.
+      - run: go test -race -shuffle=on ./...
+
+  lint:
+    name: Lint
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+          cache: true
+          cache-dependency-path: go.sum
+      - uses: golangci/golangci-lint-action@v9
+        with:
+          # Pinned, so CI and local runs agree; bump deliberately (see
+          # GOLANGCI_LINT_VERSION in the Makefile).
+          version: v2.15.0
+
+  vulncheck:
+    name: Vulnerability check
+    runs-on: ubuntu-latest
+    steps:
+      # The action checks out the repository and installs Go itself.
+      - uses: golang/govulncheck-action@v1
+        with:
+          go-version-file: go.mod
+          go-package: ./...
+          cache: true
+          cache-dependency-path: go.sum
+
+  claude-md:
+    name: Shared CLAUDE.md
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      # The section between "## TMD: shared instructions" and
+      # "<!-- END TMD SHARED -->" must match the TMD root's copy.
+      - name: Compare with the TMD root
+        run: |
+          shared() { sed -n '/^## TMD: shared instructions$/,/^<!-- END TMD SHARED -->$/p' "$1"; }
+          curl -fsSL https://raw.githubusercontent.com/Nils-witt/TMD/main/CLAUDE.md -o "$RUNNER_TEMP/root.md"
+          if [ -z "$(shared CLAUDE.md)" ]; then
+            echo "::error file=CLAUDE.md::no shared TMD section found"
+            exit 1
+          fi
+          if ! diff -u <(shared "$RUNNER_TEMP/root.md") <(shared CLAUDE.md); then
+            echo "::error file=CLAUDE.md::the shared TMD section differs from the TMD root's CLAUDE.md"
+            exit 1
+          fi
