@@ -45,6 +45,15 @@ type GrantChecker interface {
 	CheckGrant(ctx context.Context, owner, scope string) error
 }
 
+// GrantSetChecker is an Authorizer that also checks the grants of a token
+// to issue together, for rules no single grant shows: e.g. that a token
+// works as at most one user function. It gets the grants sorted and without
+// duplicates, after GrantChecker accepted each. An error wrapping
+// tokens.ErrInvalid refuses the token.
+type GrantSetChecker interface {
+	CheckGrants(ctx context.Context, owner string, scopes []string) error
+}
+
 // Token is an MCP token with the scopes granted to it, or, from
 // Authenticate, those of them its owner holds now.
 type Token struct {
@@ -184,6 +193,12 @@ func (s *Service) checkScopes(ctx context.Context, owner string, scopes []string
 			if err := checker.CheckGrant(ctx, owner, sc); err != nil {
 				return nil, err
 			}
+		}
+	}
+
+	if checker, ok := s.auth.(GrantSetChecker); ok {
+		if err := checker.CheckGrants(ctx, owner, slices.Clone(out)); err != nil {
+			return nil, err
 		}
 	}
 

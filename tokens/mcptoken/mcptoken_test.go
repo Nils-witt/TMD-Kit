@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"slices"
+	"strings"
 	"sync"
 	"testing"
 
@@ -47,6 +48,23 @@ func (f *fakeAuthorizer) Held(_ context.Context, owner string, scopes []string) 
 
 func (f *fakeAuthorizer) CheckGrant(_ context.Context, _, scope string) error {
 	if scope == "map:forbidden" {
+		return tokens.ErrInvalid
+	}
+
+	return nil
+}
+
+// CheckGrants refuses more than one map grant on a token.
+func (f *fakeAuthorizer) CheckGrants(_ context.Context, _ string, scopes []string) error {
+	maps := 0
+
+	for _, sc := range scopes {
+		if strings.HasPrefix(sc, "map:") {
+			maps++
+		}
+	}
+
+	if maps > 1 {
 		return tokens.ErrInvalid
 	}
 
@@ -144,6 +162,7 @@ func TestService_IssueRejects(t *testing.T) {
 		"unknown scope":   {mapsRead, "layers:read"},
 		"refused grant":   {"map:forbidden"},
 		"empty map grant": {"map:"},
+		"two map grants":  {"map:a", "map:b"},
 	} {
 		_, _, err := s.Issue(t.Context(), mcptoken.Spec{Owner: alice, Name: "x", CreatedBy: alice, Scopes: scopes})
 		if !errors.Is(err, tokens.ErrInvalid) {
