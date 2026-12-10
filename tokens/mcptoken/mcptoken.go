@@ -16,6 +16,7 @@ import (
 	"slices"
 	"time"
 
+	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
@@ -182,27 +183,95 @@ func (s *Service) checkScopes(ctx context.Context, owner string, scopes []string
 	slices.Sort(out)
 	out = slices.Compact(out)
 
-	checker, _ := s.auth.(GrantChecker)
-
 	for _, sc := range out {
-		if !s.registry.grantable(sc) {
-			return nil, fmt.Errorf("%w: unknown scope %q", tokens.ErrInvalid, sc)
-		}
-
-		if checker != nil {
-			if err := checker.CheckGrant(ctx, owner, sc); err != nil {
-				return nil, err
-			}
-		}
-	}
-
-	if checker, ok := s.auth.(GrantSetChecker); ok {
-		if err := checker.CheckGrants(ctx, owner, slices.Clone(out)); err != nil {
+		if err := s.checkGrant(ctx, owner, sc); err != nil {
 			return nil, err
 		}
 	}
 
+	if err := s.checkGrantSet(ctx, owner, out); err != nil {
+		return nil, err
+	}
+
 	return out, nil
+}
+
+func (s *Service) checkGrant(ctx context.Context, owner, scope string) error {
+	if !s.registry.grantable(scope) {
+		return fmt.Errorf("%w: unknown scope %q", tokens.ErrInvalid, scope)
+	}
+
+	if checker, ok := s.auth.(GrantChecker); ok {
+		return checker.CheckGrant(ctx, owner, scope)
+	}
+
+	return nil
+}
+
+// checkGrantSet runs the GrantSetChecker, if any, on sorted grants without
+// duplicates.
+func (s *Service) checkGrantSet(ctx context.Context, owner string, scopes []string) error {
+	if checker, ok := s.auth.(GrantSetChecker); ok {
+		return checker.CheckGrants(ctx, owner, slices.Clone(scopes))
+	}
+
+	return nil
+}
+
+// AddScope grants the active, unexpired token id one more scope, as a
+// service does when a token limited to a list of things creates another
+// and has to reach it. The scope is checked as Issue checks those of a new
+// token, the GrantSetChecker with the token's other grants, so a token
+// never holds what Issue would refuse. A scope the token has already is no
+// error. An unknown, revoked or expired token is tokens.ErrNotFound.
+func (s *Service) AddScope(ctx context.Context, id, scope string) error {
+	if uuid.Validate(id) != nil {
+		return fmt.Errorf("%w: token %q", tokens.ErrNotFound, id)
+	}
+
+	return pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
+		var owner string
+
+		// FOR UPDATE: two scopes added at once must not both pass a
+		// GrantSetChecker bound that only one of them fits under.
+		err := tx.QueryRow(ctx, `SELECT owner FROM `+table+`
+			WHERE id = $1 AND revoked_at IS NULL AND (expires_at IS NULL OR expires_at > $2)
+			FOR UPDATE`, id, s.now()).Scan(&owner)
+		if errors.Is(err, pgx.ErrNoRows) {
+			return fmt.Errorf("%w: token %q", tokens.ErrNotFound, id)
+		}
+
+		if err != nil {
+			return fmt.Errorf("loading a token: %w", err)
+		}
+
+		var granted []string
+		if err := tx.QueryRow(ctx, `SELECT coalesce(array_agg(scope ORDER BY scope), '{}')
+			FROM mcp_token_scopes WHERE token_id = $1`, id).Scan(&granted); err != nil {
+			return fmt.Errorf("loading token scopes: %w", err)
+		}
+
+		if slices.Contains(granted, scope) {
+			return nil
+		}
+
+		if err := s.checkGrant(ctx, owner, scope); err != nil {
+			return err
+		}
+
+		all := append(slices.Clone(granted), scope)
+		slices.Sort(all)
+
+		if err := s.checkGrantSet(ctx, owner, all); err != nil {
+			return err
+		}
+
+		if _, err := tx.Exec(ctx, `INSERT INTO mcp_token_scopes (token_id, scope) VALUES ($1, $2)`, id, scope); err != nil {
+			return fmt.Errorf("storing a token's scope: %w", err)
+		}
+
+		return nil
+	})
 }
 
 // List returns the active tokens of owner with their granted scopes, newest
