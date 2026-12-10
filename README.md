@@ -11,7 +11,7 @@
 | `userbus` | User events from the API (fanout exchange `tmd.users`); today `user.disabled`, which revokes the user's static tokens everywhere |
 | `oidcauth` | Validation of the provider's access tokens and back-channel logout tokens, with trusted (`OIDC_TRUSTED_ISSUERS`) and read-only (`OIDC_READONLY_ISSUERS`) issuers; `oidctest` is a fake provider for tests |
 | `auth` | The gin middleware in front of a service's API: OIDC access tokens, the service's static API tokens, and MCP tokens on `/mcp` only |
-| `tokens`, `tokens/apitoken`, `tokens/mcptoken`, `tokens/tokenhttp` | Static API tokens and MCP tokens: format, PostgreSQL tables and goose migrations, issuing, checking, revoking, and the `/api/tokens`, `/api/mcp-tokens` and `/api/service-accounts/{name}/tokens` routes |
+| `tokens`, `tokens/apitoken`, `tokens/mcptoken`, `tokens/tokenhttp` | Static API tokens and MCP tokens: format, PostgreSQL tables and goose migrations, issuing, checking, revoking, adding a scope to an MCP token, and the `/api/tokens`, `/api/mcp-tokens` and `/api/service-accounts/{name}/tokens` routes |
 | `health` | `GET /health`, `GET /ready`, `GET /api/status` and the `healthcheck` subcommand of the distroless images |
 | `buildinfo` | The build of the running binary, set by `-ldflags "-X nilswitt.dev/tmd-kit/buildinfo.Version=… -X ….Commit=… -X ….BuildTime=…"` |
 | `logging` | The slog logger, configured by `LOG_LEVEL` and `LOG_FORMAT` (`json` or `text`), with request IDs |
