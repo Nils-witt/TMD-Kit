@@ -1,7 +1,7 @@
 # Tool versions, pinned so local runs and CI agree. GOLANGCI_LINT_VERSION
 # must match .github/workflows/ci.yaml.
 GOLANGCI_LINT_VERSION := 2.16.0
-GOVULNCHECK_VERSION   := v1.9.0
+GOVULNCHECK_VERSION   := v1.11.0
 
 .DEFAULT_GOAL := help
 
