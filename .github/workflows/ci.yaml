@@ -45,7 +45,7 @@ jobs:
         with:
           # Pinned, so CI and local runs agree; bump deliberately (see
           # GOLANGCI_LINT_VERSION in the Makefile).
-          version: v2.15.0
+          version: v2.16.0
 
   vulncheck:
     name: Vulnerability check
