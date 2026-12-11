@@ -2,6 +2,8 @@
 
 `nilswitt.dev/tmd-kit`: the Go packages every TMD service shares, so service discovery, sign-outs, tokens, health endpoints and logging work the same in the API, the tile server, the address server and the units server.
 
+To report a vulnerability, see [SECURITY.md](SECURITY.md).
+
 ## Features
 
 | Package | What |
