@@ -58,6 +58,7 @@ Each directory is its own Git repository with its own `main`. The TMD root does 
 make lint test        # before finishing; `make check` adds govulncheck
 make hooks            # enable the pre-commit hook (.githooks/pre-commit)
 make cover            # coverage profile (report only)
+./actions.sh          # the CI workflow's jobs, locally; never releases (-l lists them)
 ```
 
 The RabbitMQ and PostgreSQL tests start containers with testcontainers and are skipped without Docker or with `-short` (as the pre-commit hook runs them). `TEST_AMQP_URL` and `TEST_POSTGRES_URL` point them at running servers instead; `TEST_POSTGRES_URL`'s database is wiped. Say so when they did not run.

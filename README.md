@@ -78,6 +78,7 @@ tmd-kit reads no environment itself. Services embed its config structs in their 
 make hooks        # enable the pre-commit hook
 make lint test    # golangci-lint and the tests (Docker for the broker and database tests)
 make check        # lint, govulncheck and tests, as CI runs them
+./actions.sh      # the CI workflow's jobs, locally (./actions.sh -l lists them)
 ```
 
 `TEST_AMQP_URL` and `TEST_POSTGRES_URL` point the tests at running servers instead of containers. The database behind `TEST_POSTGRES_URL` is wiped.
