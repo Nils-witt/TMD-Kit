@@ -16,23 +16,23 @@ This section is the same in the CLAUDE.md of every TMD repository: the TMD root 
 
 ### The stack
 
-| Directory             | Repository         | What                                                                             |
-| --------------------- | ------------------ | -------------------------------------------------------------------------------- |
-| `./` (TMD)            | TMD                | Deployment: `compose.yaml`, `.env.example`, `docs/REVERSE-PROXY.md`, `Backup.md` |
-| `kit/`                | TMD-Kit            | tmd-kit: the Go packages every service shares (`nilswitt.dev/tmd-kit`)           |
-| `api/`                | TMD-API            | Universam's API (Go, clean architecture, PostgreSQL)                             |
-| `frontend/`           | TMD-SPA            | Universam's SPA (Vite, React 19, TypeScript)                                     |
-| `Tiles/`              | TMD-Tiles          | tileserve-go: map tiles, geo objects, layers (Go + embedded React UI)            |
-| `address-serv/`       | TMD-Address        | Addresses, geo objects, suggestions, collectors (Go + embedded React UI)         |
-| `address-collectors/` | address-collectors | Collector executables for address-serv (Go standard library only)                |
-| `unitsServe/`         | TMD-Units          | go-unit-mangement: units, FMS status, positions (Go + embedded React UI)         |
+| Directory             | Repository         | What                                                                        |
+| --------------------- | ------------------ | --------------------------------------------------------------------------- |
+| `./` (TMD)            | TMD                | Deployment: `compose.yaml`, `.env.example`, `docs/` (reverse proxy, backup) |
+| `kit/`                | TMD-Kit            | tmd-kit: the Go packages every service shares (`nilswitt.dev/tmd-kit`)      |
+| `api/`                | TMD-API            | Universam's API (Go, clean architecture, PostgreSQL)                        |
+| `frontend/`           | TMD-SPA            | Universam's SPA (Vite, React 19, TypeScript)                                |
+| `Tiles/`              | TMD-Tiles          | tileserve-go: map tiles, geo objects, layers (Go + embedded React UI)       |
+| `address-serv/`       | TMD-Address        | Addresses, geo objects, suggestions, collectors (Go + embedded React UI)    |
+| `address-collectors/` | address-collectors | Collector executables for address-serv (Go standard library only)           |
+| `unitsServe/`         | TMD-Units          | go-unit-mangement: units, FMS status, positions (Go + embedded React UI)    |
 
-Each directory is its own Git repository with its own `main`. The TMD root does not track the others (they show as untracked there), so commit in the repository you changed. How the services depend on each other is in the TMD root's `README.md`.
+Each directory is its own Git repository with its own `main`. The TMD root does not track the others (they show as untracked there), so commit in the repository you changed. How the services depend on each other is in the TMD root's `docs/external/dependencies.md`.
 
 ### Working rules
 
 - Commit messages carry no `Co-Authored-By` or other Claude/AI attribution trailers.
-- Keep the docs true in the same change: this repository's `CLAUDE.md` (and any nested `CLAUDE.md`), `README.md`, `docs/` and the API spec it serves. A new or renamed environment variable, port or service URL also goes into the TMD root's `compose.yaml`, `.env.example` and `README.md`. A changed public path or header also goes into this repository's and the TMD root's `docs/REVERSE-PROXY.md`.
+- Keep the docs true in the same change: this repository's `CLAUDE.md` (and any nested `CLAUDE.md`), `README.md`, `docs/` and the API spec it serves. A new or renamed environment variable, port or service URL also goes into the TMD root's `compose.yaml`, `.env.example` and `docs/`. A changed public path or header also goes into this repository's reverse-proxy guide and the TMD root's (`docs/external/reverse-proxy.md`).
 - Contracts between repositories: when you change one side, check the other.
   - Service discovery (`servicebus`, RabbitMQ topic exchange `tmd.services`), OIDC back-channel logouts (`logoutbus`, fanout exchange `oidc.logout`) and user events (`userbus`, fanout exchange `tmd.users`) live in tmd-kit, whose contract tests pin their wire formats. Services that have not adopted tmd-kit yet keep their own copies of servicebus and logoutbus: those must stay compatible with tmd-kit's.
   - Static API and MCP tokens (`tmd_<service>_<kind>_…`), their tables and routes come from tmd-kit `tokens`.
@@ -45,9 +45,9 @@ Each directory is its own Git repository with its own `main`. The TMD root does 
 
 ## Project notes
 
-- tmd-kit is a library (`nilswitt.dev/tmd-kit`): no binaries, no Docker image. Each package's doc comment says what it is for; the README lists them.
+- tmd-kit is a library (`nilswitt.dev/tmd-kit`): no binaries, no Docker image. Each package's doc comment says what it is for; `docs/` (docsify, published with GitHub Pages) documents them for the services' authors.
 - **Wire formats are contracts.** `servicebus` (`tmd.services`), `logoutbus` (`oidc.logout`) and `userbus` (`tmd.users`) are spoken by services that upgrade at different times. Their `contract_test.go` files pin the bytes with golden messages (the servicebus MACs and sealed token were computed outside Go). Never edit a golden value to make a test pass: a change older services can't read needs a new schema version, which every service must learn to read before any service sends it. `logout.ID` is part of the contract too.
-- **Token tables are a contract with every service's database.** `tokens/migrations` is applied by `tokens.Migrate` with its own goose table (`tmd_kit_tokens_goose_db_version`). Released migrations are never edited: add a new one. The token format (`tmd_<service>_<kind>_<43 base62>`) is also matched by `.gitleaks.toml` and the GitHub secret-scanning pattern in the README; keep them in step.
+- **Token tables are a contract with every service's database.** `tokens/migrations` is applied by `tokens.Migrate` with its own goose table (`tmd_kit_tokens_goose_db_version`). Released migrations are never edited: add a new one. The token format (`tmd_<service>_<kind>_<43 base62>`) is also matched by `.gitleaks.toml` and the GitHub secret-scanning pattern in `docs/user/tokens.md`; keep them in step.
 - Services adopt a new kit version with `go get nilswitt.dev/tmd-kit@vX.Y.Z`. A breaking API change needs a new minor version while kit is v0 and a note in the release; check every service that uses the package.
 - `internal/fanout` holds the RabbitMQ connection handling of logoutbus and userbus; `tokens/internal/tokendb` the SQL both token tables share.
 - Lint uses the shared strict TMD config in `.golangci.yaml`; don't change it here alone.
