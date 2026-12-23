@@ -20,6 +20,7 @@ tmd-kit reads no environment itself. Services embed its config structs in their 
 | `OIDC_TRUSTED_ISSUERS` | empty | Comma-separated issuers of other applications whose users get full access, for the same audience |
 | `OIDC_READONLY_ISSUERS` | empty | Comma-separated issuers whose principals are read-only, whatever their audience |
 | `OIDC_DISCOVERY_TIMEOUT` | `15s` | Bound on discovering every issuer at startup |
+| `OIDC_CACHE_DIR` | empty | Where to keep the discovery documents and key sets, so the service starts and checks tokens while the provider cannot be reached. Whoever can write there can forge tokens. Empty keeps nothing |
 
 Pass `cfg.OIDC.Options()` to `oidcauth.New`.
 

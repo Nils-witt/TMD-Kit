@@ -12,6 +12,8 @@
 
 Each token is checked against its own issuer's key set, so one issuer's key never vouches for a token that claims another issuer. The verifier also validates back-channel logout tokens.
 
+With `OIDC_CACHE_DIR` the discovery documents and key sets are kept on disk and used while the provider cannot be reached ([Read-only caches](replica.md)).
+
 For tests, `oidcauth/oidctest` runs a fake provider that issues tokens.
 
 ## The middleware: `auth`
