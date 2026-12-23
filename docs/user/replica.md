@@ -70,6 +70,8 @@ mux.Handle(instance.Path+"/", node.Handler()) // nil without a role
 - **One identity per stack.** The services sign with the API's key, so an admin registers a vehicle once. It also means that each of them could issue offline passes: run them on the same host or in the same trust zone as the API. The API has to start first, as only it creates the key.
 - **The list of caches** comes from the API: with `HandlerOptions.Directory` its handler answers `GET /instances`, signed, and only to its own stack. While the API does not answer, the last list is used for 10 minutes. After that a source lets no cache in, and a cache asks the cloud only.
 - **Writes.** Put `RefuseWrites` before the routes of a cache. It answers 403 with the problem type `urn:universam:problem:read-only-instance`.
+- **Timeouts.** `Node.Handler` lifts the server's read and write timeouts for its requests, which wait up to 30 s for changes. Register it outside middleware with a timeout of its own, and outside compression.
+- **Offline passes.** A service whose users sign in at the cache directly puts `NewTokenVerifier` in front of its `oidcauth.Verifier`. Without a list of users of its own, it asks the API of its stack (`GET /auth/me`, at most once a minute per pass) whether the holder may still sign in. While the API does not answer, a pass it accepted stays valid for 10 minutes.
 - **Monitoring.** `Node.StatusFields` fits `health.Status.With`.
 
 ## Signing in without the provider: `offlinepass`

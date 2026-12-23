@@ -199,6 +199,8 @@ func TestNode_CachesFollowTheCloudAndEachOther(t *testing.T) {
 
 	hasUnits(t, aDB, 1)
 	hasUnits(t, bDB, 1)
+	// The rows are visible a moment before OnCommitted runs.
+	testutil.Eventually(t, syncTimeout, "OnCommitted", func() bool { return b.commits.Load() == 1 })
 	stopB()
 
 	exec(t, cloudDB, "INSERT INTO units VALUES (2)")
@@ -209,9 +211,7 @@ func TestNode_CachesFollowTheCloudAndEachOther(t *testing.T) {
 	start(t, nodeB)
 	hasUnits(t, bDB, 2)
 
-	if b.commits.Load() < 2 {
-		t.Errorf("OnCommitted ran %d times", b.commits.Load())
-	}
+	testutil.Eventually(t, syncTimeout, "OnCommitted", func() bool { return b.commits.Load() >= 2 })
 
 	if st, ok := nodeB.StatusFields(t.Context()).(replica.Status); !ok || st.Role != replica.RoleCache || st.Epoch == "" {
 		t.Errorf("StatusFields = %+v", st)
@@ -313,5 +313,40 @@ func TestRefuseWrites(t *testing.T) {
 		if tt.want == http.StatusForbidden && !strings.Contains(rec.Body.String(), ProblemReadOnly) {
 			t.Errorf("%s %s answers %s", tt.method, tt.path, rec.Body)
 		}
+	}
+}
+
+func TestWithoutDeadlines_OutlivesTheTimeoutsOfTheServer(t *testing.T) {
+	t.Parallel()
+
+	const timeout = 50 * time.Millisecond
+
+	srv := httptest.NewUnstartedServer(withoutDeadlines(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		select {
+		case <-r.Context().Done():
+			t.Error("the request was cancelled")
+		case <-time.After(5 * timeout):
+		}
+
+		w.WriteHeader(http.StatusNoContent)
+	})))
+	srv.Config.ReadTimeout, srv.Config.WriteTimeout = timeout, timeout
+	srv.Start()
+	t.Cleanup(srv.Close)
+
+	req, err := http.NewRequestWithContext(t.Context(), http.MethodGet, srv.URL, http.NoBody)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	res, err := srv.Client().Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	defer func() { _ = res.Body.Close() }()
+
+	if res.StatusCode != http.StatusNoContent {
+		t.Errorf("answer %s", res.Status)
 	}
 }

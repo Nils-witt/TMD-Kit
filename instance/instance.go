@@ -195,14 +195,29 @@ func (n *Node) Run(ctx context.Context) {
 }
 
 // Handler serves the log to the other instances at Path. It checks the
-// requests itself and holds them up to 30 s, so it goes outside the service's
-// authentication and request timeout. Nil without a role.
+// requests itself, so it goes outside the service's authentication. It holds
+// them up to 30 s and lifts the server's timeouts for that; middleware must not
+// add its own. Nil without a role.
 func (n *Node) Handler() http.Handler {
 	if n.handler == nil {
 		return nil
 	}
 
-	return http.StripPrefix(Path, n.handler)
+	return http.StripPrefix(Path, withoutDeadlines(n.handler))
+}
+
+// withoutDeadlines lifts http.Server's ReadTimeout and WriteTimeout, which are
+// meant for the service's short requests: waiting for changes and sending a
+// snapshot over a slow link take longer.
+func withoutDeadlines(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		c := http.NewResponseController(w)
+		// Not every ResponseWriter has deadlines, such as a test's.
+		_ = c.SetReadDeadline(time.Time{})
+		_ = c.SetWriteDeadline(time.Time{})
+
+		next.ServeHTTP(w, r)
+	})
 }
 
 // StatusFields returns how far the instance is, for health.Status.With, so the
