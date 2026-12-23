@@ -54,6 +54,28 @@ func EnsureServerUUID(dir string) (id, replaced uuid.UUID, err error) {
 	return id, replaced, nil
 }
 
+// Load returns the UUIDv7 in dir's server.uuid without ever writing to dir,
+// for a service that uses the identity of another one.
+func Load(dir string) (uuid.UUID, error) {
+	path := filepath.Join(dir, FileName)
+
+	b, err := os.ReadFile(path) //nolint:gosec // G304: dir is set by the operator, not request input
+	if err != nil {
+		return uuid.UUID{}, fmt.Errorf("read server uuid: %w", err)
+	}
+
+	id, err := uuid.Parse(strings.TrimSpace(string(b)))
+	if err != nil {
+		return uuid.UUID{}, fmt.Errorf("parse %s: %w", path, err)
+	}
+
+	if id.Version() != 7 {
+		return uuid.UUID{}, fmt.Errorf("%s is not a UUIDv7", path)
+	}
+
+	return id, nil
+}
+
 // writeFileAtomic renames a temporary file into place, so a crash can't leave
 // path empty or truncated.
 func writeFileAtomic(path string, data []byte) error {

@@ -15,6 +15,7 @@ tmd-kit is a library: it has no binary, no image and no settings of its own. The
 | `auth` | The gin middleware in front of a service's API: OIDC access tokens, the service's static API tokens, and MCP tokens on `/mcp` only ([Authentication](user/auth.md)) |
 | `tokens`, `tokens/apitoken`, `tokens/mcptoken`, `tokens/tokenhttp` | Static API tokens and MCP tokens: format, PostgreSQL tables and goose migrations, issuing, checking, revoking, adding a scope to an MCP token, and the token routes ([Static API and MCP tokens](user/tokens.md)) |
 | `replica` | Read-only copies of a service's database: a signed change log, snapshots, and syncing from the source or from another copy ([Read-only caches](user/replica.md)) |
+| `instance` | A service's part in a stack with read-only caches: configuration, the identity shared with the API, following the cloud and refusing writes ([Read-only caches](user/replica.md#a-service-of-the-stack-instance)) |
 | `offlinepass` | The read-only sign-in at a cache while the OpenID provider cannot be reached ([Read-only caches](user/replica.md#signing-in-without-the-provider-offlinepass)) |
 | `health` | `GET /health`, `GET /ready`, `GET /api/status` and the `healthcheck` subcommand of the distroless images ([Health, logging and build info](user/runtime.md)) |
 | `buildinfo` | The build of the running binary, set with `-ldflags` |

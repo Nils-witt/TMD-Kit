@@ -53,7 +53,10 @@ type HandlerOptions struct {
 	// replicated rows refer to; an error wrapping fs.ErrNotExist means there
 	// is none. Nil serves no files.
 	Files func(ctx context.Context, digest string) (io.ReadSeekCloser, error)
-	Log   *slog.Logger
+	// Directory also serves GET /instances to the services of the own
+	// stack: only the API has the list. Nil serves none.
+	Directory *Directory
+	Log       *slog.Logger
 }
 
 type handler struct {
@@ -62,13 +65,17 @@ type handler struct {
 }
 
 // NewHandler serves the log to other instances: GET /status, /batches,
-// /snapshot and, with HandlerOptions.Files, /files/{digest}, to be mounted below a prefix with http.StripPrefix. It serves
-// caches and peers alike, and checks the requests itself (see NewClient), so
+// /snapshot and, with HandlerOptions.Files, /files/{digest}, to be mounted
+// below a prefix with http.StripPrefix. It serves caches and peers alike, and checks the requests itself (see NewClient), so
 // it goes outside the service's own authentication. /batches waits up to 30 s:
 // a request timeout of the service must not apply.
 func NewHandler(store *Store, opts HandlerOptions) (http.Handler, error) {
 	if opts.ID == "" || opts.PublicKey == nil {
 		return nil, errors.New("replica: a handler needs an id and public keys")
+	}
+
+	if d := opts.Directory; d != nil && (d.Key == nil || d.Instances == nil) {
+		return nil, errors.New("replica: a directory needs a key and instances")
 	}
 
 	if opts.Log == nil {
@@ -83,6 +90,10 @@ func NewHandler(store *Store, opts HandlerOptions) (http.Handler, error) {
 
 	if opts.Files != nil {
 		mux.HandleFunc("GET /files/{digest}", h.files)
+	}
+
+	if opts.Directory != nil {
+		mux.HandleFunc("GET /instances", h.directory)
 	}
 
 	return mux, nil
@@ -123,8 +134,13 @@ func (h *handler) reject(w http.ResponseWriter, r *http.Request, err error) {
 
 var errBadRequest = errors.New("replica: bad request")
 
-// authenticate verifies the request's token with the key its kid names.
+// authenticate returns the registered instance that signed the request.
 func (h *handler) authenticate(r *http.Request) (string, error) {
+	return h.verify(r, h.opts.PublicKey)
+}
+
+// verify checks the request's token with the key publicKey has for its kid.
+func (h *handler) verify(r *http.Request, publicKey func(context.Context, string) (*rsa.PublicKey, error)) (string, error) {
 	raw, ok := strings.CutPrefix(r.Header.Get("Authorization"), bearerPrefix)
 	if !ok {
 		return "", errors.New("no bearer token")
@@ -141,7 +157,7 @@ func (h *handler) authenticate(r *http.Request) (string, error) {
 
 	id := tok.Headers[0].KeyID
 
-	key, err := h.opts.PublicKey(r.Context(), id)
+	key, err := publicKey(r.Context(), id)
 	if err != nil {
 		return "", fmt.Errorf("looking up instance %q: %w", id, err)
 	}

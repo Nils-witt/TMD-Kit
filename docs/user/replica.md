@@ -45,6 +45,33 @@ A service without a role calls `replica.Disable` on every startup, so switching 
 
 Files (attachments, tiles) are not part of the log, only their SHA-256 digests in the rows. With `HandlerOptions.Files` an instance serves them, and `Client.Download` gets one from the source or any peer: it resumes, and checks the digest at the end.
 
+## A service of the stack: `instance`
+
+The API uses `replica` directly, as it keeps the list of instances. Every other service uses `instance`, which wires it from the shared variables (`instance.Config`):
+
+| Variable | Role | Meaning |
+|---|---|---|
+| `INSTANCE_ROLE` | | empty, `cloud` or `cache` |
+| `INSTANCE_KEYS_DIR` | both | The API's `KEYS_DIR`, mounted read-only |
+| `INSTANCE_API_URL` | both | The API of the same stack, e.g. `http://api:8080` |
+| `CLOUD_URL` | cache | The origin of this service at the cloud |
+| `CLOUD_SERVER_ID`, `CLOUD_PUBLIC_KEY_FILE` | cache | What the cloud's API logs at startup; the same for all services |
+| `REPLICA_ALLOW_HTTP` | cache | Follow `http://` URLs, for development |
+
+```go
+node, err := instance.Open(ctx, pool, cfg.Instance, instance.Options{
+    Service: "units", Schema: latestMigration, Tables: tables,
+    URL: func(in *replica.Instance) string { return in.UnitsURL },
+})
+go node.Run(ctx)
+mux.Handle(instance.Path+"/", node.Handler()) // nil without a role
+```
+
+- **One identity per stack.** The services sign with the API's key, so an admin registers a vehicle once. It also means that each of them could issue offline passes: run them on the same host or in the same trust zone as the API. The API has to start first, as only it creates the key.
+- **The list of caches** comes from the API: with `HandlerOptions.Directory` its handler answers `GET /instances`, signed, and only to its own stack. While the API does not answer, the last list is used for 10 minutes. After that a source lets no cache in, and a cache asks the cloud only.
+- **Writes.** Put `RefuseWrites` before the routes of a cache. It answers 403 with the problem type `urn:universam:problem:read-only-instance`.
+- **Monitoring.** `Node.StatusFields` fits `health.Status.With`.
+
 ## Signing in without the provider: `offlinepass`
 
 Access tokens cannot be renewed offline. While online, a client therefore gets an offline pass from the cloud's API: a JWT signed with the API's `serverkey`, valid for 24 hours (`DefaultTTL`).
