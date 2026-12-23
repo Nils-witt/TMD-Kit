@@ -49,7 +49,11 @@ type HandlerOptions struct {
 	// OnRequest is told how far a cache is when it asks for batches, e.g. to
 	// monitor the lag. May be nil.
 	OnRequest func(ctx context.Context, id, epoch string, position int64)
-	Log       *slog.Logger
+	// Files opens the file with a SHA-256 digest (lowercase hex) that the
+	// replicated rows refer to; an error wrapping fs.ErrNotExist means there
+	// is none. Nil serves no files.
+	Files func(ctx context.Context, digest string) (io.ReadSeekCloser, error)
+	Log   *slog.Logger
 }
 
 type handler struct {
@@ -57,8 +61,8 @@ type handler struct {
 	opts  HandlerOptions
 }
 
-// NewHandler serves the log to other instances: GET /status, /batches and
-// /snapshot, to be mounted below a prefix with http.StripPrefix. It serves
+// NewHandler serves the log to other instances: GET /status, /batches,
+// /snapshot and, with HandlerOptions.Files, /files/{digest}, to be mounted below a prefix with http.StripPrefix. It serves
 // caches and peers alike, and checks the requests itself (see NewClient), so
 // it goes outside the service's own authentication. /batches waits up to 30 s:
 // a request timeout of the service must not apply.
@@ -77,6 +81,10 @@ func NewHandler(store *Store, opts HandlerOptions) (http.Handler, error) {
 	mux.HandleFunc("GET /batches", h.authenticated(h.batches))
 	mux.HandleFunc("GET /snapshot", h.authenticated(h.snapshot))
 
+	if opts.Files != nil {
+		mux.HandleFunc("GET /files/{digest}", h.files)
+	}
+
 	return mux, nil
 }
 
@@ -86,9 +94,7 @@ func (h *handler) authenticated(next func(r *http.Request, id string) (any, erro
 	return func(w http.ResponseWriter, r *http.Request) {
 		id, err := h.authenticate(r)
 		if err != nil {
-			h.opts.Log.WarnContext(r.Context(), "replica request rejected", "error", err)
-			http.Error(w, "unauthorized", http.StatusUnauthorized)
-
+			h.reject(w, r, err)
 			return
 		}
 
@@ -108,6 +114,11 @@ func (h *handler) authenticated(next func(r *http.Request, id string) (any, erro
 			http.Error(w, "internal server error", http.StatusInternalServerError)
 		}
 	}
+}
+
+func (h *handler) reject(w http.ResponseWriter, r *http.Request, err error) {
+	h.opts.Log.WarnContext(r.Context(), "replica request rejected", "error", err)
+	http.Error(w, "unauthorized", http.StatusUnauthorized)
 }
 
 var errBadRequest = errors.New("replica: bad request")
@@ -311,34 +322,14 @@ func (c *Client) SnapshotChunks(ctx context.Context, id string, after int64) ([]
 }
 
 func (c *Client) get(ctx context.Context, path string, query url.Values, out any) error {
-	token, err := c.token()
+	res, err := c.do(ctx, path, query, http.Header{})
 	if err != nil {
 		return err
 	}
-
-	u := c.base.JoinPath(path) //nolint:gosec // G125: path is one of three constants
-	u.RawQuery = query.Encode()
-
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, u.String(), http.NoBody)
-	if err != nil {
-		return fmt.Errorf("replica: %s: %w", path, err)
-	}
-
-	req.Header.Set("Authorization", bearerPrefix+token)
-
-	res, err := c.opts.HTTP.Do(req)
-	if err != nil {
-		return fmt.Errorf("replica: %s: %w", path, err)
-	}
 	defer func() { _ = res.Body.Close() }()
 
-	switch res.StatusCode {
-	case http.StatusOK:
-	case http.StatusGone:
-		return ErrGone
-	default:
-		msg, _ := io.ReadAll(io.LimitReader(res.Body, maxErrorBytes))
-		return fmt.Errorf("replica: %s answered %s: %q", path, res.Status, strings.TrimSpace(string(msg)))
+	if err := checkStatus(res, path, http.StatusOK); err != nil {
+		return err
 	}
 
 	if err := json.NewDecoder(io.LimitReader(res.Body, maxAnswerBytes)).Decode(out); err != nil {
@@ -346,6 +337,44 @@ func (c *Client) get(ctx context.Context, path string, query url.Values, out any
 	}
 
 	return nil
+}
+
+// do sends a signed GET request. The caller closes the answer's body.
+func (c *Client) do(ctx context.Context, path string, query url.Values, header http.Header) (*http.Response, error) {
+	token, err := c.token()
+	if err != nil {
+		return nil, err
+	}
+
+	u := c.base.JoinPath(path) //nolint:gosec // G125: path is a constant, or one with a checked digest
+	u.RawQuery = query.Encode()
+
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, u.String(), http.NoBody)
+	if err != nil {
+		return nil, fmt.Errorf("replica: %s: %w", path, err)
+	}
+
+	req.Header = header
+	req.Header.Set("Authorization", bearerPrefix+token)
+
+	res, err := c.opts.HTTP.Do(req)
+	if err != nil {
+		return nil, fmt.Errorf("replica: %s: %w", path, err)
+	}
+
+	return res, nil
+}
+
+func checkStatus(res *http.Response, path string, want int) error {
+	switch res.StatusCode {
+	case want:
+		return nil
+	case http.StatusGone:
+		return ErrGone
+	default:
+		msg, _ := io.ReadAll(io.LimitReader(res.Body, maxErrorBytes))
+		return fmt.Errorf("replica: %s answered %s: %q", path, res.Status, strings.TrimSpace(string(msg)))
+	}
 }
 
 func (c *Client) token() (string, error) {

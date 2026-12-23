@@ -41,7 +41,9 @@ The database role of a cache needs one grant, by a superuser (PostgreSQL 15 or l
 GRANT SET ON PARAMETER session_replication_role TO units;
 ```
 
-Files (attachments, tiles) are not part of the log.
+A service without a role calls `replica.Disable` on every startup, so switching replication off leaves no triggers behind.
+
+Files (attachments, tiles) are not part of the log, only their SHA-256 digests in the rows. With `HandlerOptions.Files` an instance serves them, and `Client.Download` gets one from the source or any peer: it resumes, and checks the digest at the end.
 
 ## Signing in without the provider: `offlinepass`
 

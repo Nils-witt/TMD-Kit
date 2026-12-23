@@ -44,6 +44,10 @@ var ownTables = []string{
 	"replica_state", "replica_pending", "replica_batches", "replica_snapshots", "replica_snapshot_chunks", VersionTable,
 }
 
+// OwnTables returns the names of the tables Setup creates, for a service that
+// checks its schema.
+func OwnTables() []string { return slices.Clone(ownTables) }
+
 // SetupOptions configures Setup.
 type SetupOptions struct {
 	// Service is the short name of the service, e.g. "api".
@@ -157,6 +161,38 @@ func (s *Store) NewEpoch(ctx context.Context) error {
 	})
 	if err != nil {
 		return fmt.Errorf("replica: starting an epoch: %w", err)
+	}
+
+	return nil
+}
+
+// Disable stops recording changes in a database that was set up as a source
+// or cache, and empties the log. A service without a role calls it on every
+// startup: triggers left behind would fill replica_pending, which nobody
+// empties. It does nothing in a database that never had a role.
+func Disable(ctx context.Context, pool *pgxpool.Pool) error {
+	err := pgx.BeginFunc(ctx, pool, func(tx pgx.Tx) error {
+		if _, err := tx.Exec(ctx, `SELECT pg_advisory_xact_lock($1)`, stateLockID); err != nil {
+			return err
+		}
+
+		var hasRole bool
+		if err := tx.QueryRow(ctx, `SELECT to_regclass('replica_state') IS NOT NULL`).Scan(&hasRole); err != nil || !hasRole {
+			return err
+		}
+
+		if err := tx.QueryRow(ctx, `SELECT EXISTS (SELECT FROM replica_state)`).Scan(&hasRole); err != nil || !hasRole {
+			return err
+		}
+
+		if err := dropTriggers(ctx, tx); err != nil {
+			return err
+		}
+
+		return emptyLog(ctx, tx)
+	})
+	if err != nil {
+		return fmt.Errorf("replica: disabling: %w", err)
 	}
 
 	return nil
@@ -447,18 +483,26 @@ func reset(ctx context.Context, tx pgx.Tx, role Role, schema string) error {
 		return err
 	}
 
-	for _, stmt := range []string{
-		`DELETE FROM replica_pending`, `DELETE FROM replica_batches`, `DELETE FROM replica_snapshots`, `DELETE FROM replica_state`,
-	} {
-		if _, err := tx.Exec(ctx, stmt); err != nil {
-			return fmt.Errorf("emptying the log: %w", err)
-		}
+	if err := emptyLog(ctx, tx); err != nil {
+		return err
 	}
 
 	_, err = tx.Exec(ctx, `INSERT INTO replica_state (role, schema, epoch, origin) VALUES ($1, $2, $3::uuid, $4)`,
 		role, schema, epoch, origin)
 	if err != nil {
 		return fmt.Errorf("writing the state: %w", err)
+	}
+
+	return nil
+}
+
+func emptyLog(ctx context.Context, tx pgx.Tx) error {
+	for _, stmt := range []string{
+		`DELETE FROM replica_pending`, `DELETE FROM replica_batches`, `DELETE FROM replica_snapshots`, `DELETE FROM replica_state`,
+	} {
+		if _, err := tx.Exec(ctx, stmt); err != nil {
+			return fmt.Errorf("emptying the log: %w", err)
+		}
 	}
 
 	return nil
