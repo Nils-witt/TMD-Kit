@@ -34,9 +34,11 @@ const (
 	// DefaultTTL is how long a pass is valid.
 	DefaultTTL = 24 * time.Hour
 
-	// issuer and tokenType tell a pass apart from every other JWT signed
-	// with a server key, such as the sync requests.
-	issuer    = "tmd-offline-pass"
+	// TokenIssuer is the iss claim of every pass, for a service that picks
+	// the verifier of a token by it. It and tokenType tell a pass apart from
+	// every other JWT signed with a server key, such as the sync requests.
+	TokenIssuer = "tmd-offline-pass" //nolint:gosec // G101: an issuer name
+
 	audience  = "tmd-cache"
 	tokenType = "tmd-offline-pass+jwt" //nolint:gosec // G101: a media type
 
@@ -93,7 +95,7 @@ func (i *Issuer) Issue(p *oidcauth.Principal) (raw string, expires time.Time, er
 	expires = now.Add(i.ttl)
 
 	raw, err = jwt.Signed(i.signer).Claims(claims{
-		ID: uuid.NewString(), Issuer: issuer, Subject: p.Subject, Audience: jwt.Audience{audience},
+		ID: uuid.NewString(), Issuer: TokenIssuer, Subject: p.Subject, Audience: jwt.Audience{audience},
 		IssuedAt: jwt.NewNumericDate(now), Expiry: jwt.NewNumericDate(expires),
 		OIDCIssuer: p.Issuer, SID: p.SID, Username: p.Username, Email: p.Email, Name: p.Name,
 		Groups: append([]string{}, p.Groups...),
@@ -181,7 +183,7 @@ func (v *Verifier) Verify(ctx context.Context, raw string) (oidcauth.Principal, 
 		return oidcauth.Principal{}, fmt.Errorf("%w: incomplete offline pass", oidcauth.ErrUnauthenticated)
 	}
 
-	expected := jwt.Expected{Issuer: issuer, AnyAudience: jwt.Audience{audience}, Time: v.opts.Now()}
+	expected := jwt.Expected{Issuer: TokenIssuer, AnyAudience: jwt.Audience{audience}, Time: v.opts.Now()}
 	if err := c.ValidateWithLeeway(expected, clockSkew); err != nil {
 		return oidcauth.Principal{}, fmt.Errorf("%w: offline pass: %w", oidcauth.ErrUnauthenticated, err)
 	}
