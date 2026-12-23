@@ -23,6 +23,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net/http"
 	"slices"
 	"strings"
 	"time"
@@ -59,6 +60,8 @@ type Config struct {
 	ReadOnlyIssuers []string `env:"OIDC_READONLY_ISSUERS" envSeparator:","`
 	// DiscoveryTimeout bounds the discovery of every issuer at startup.
 	DiscoveryTimeout time.Duration `env:"OIDC_DISCOVERY_TIMEOUT" envDefault:"15s"`
+	// CacheDir keeps the discovery documents and key sets, see Options.
+	CacheDir string `env:"OIDC_CACHE_DIR"`
 }
 
 // Options returns the Options c configures.
@@ -71,6 +74,7 @@ func (c Config) Options() Options {
 	return Options{
 		Issuer: c.Issuer, Audience: audience, ClientID: c.ClientID, GroupsClaim: c.GroupsClaim,
 		TrustedIssuers: c.TrustedIssuers, ReadOnlyIssuers: c.ReadOnlyIssuers,
+		CacheDir: c.CacheDir,
 	}
 }
 
@@ -88,6 +92,11 @@ type Options struct {
 	GroupsClaim     string
 	TrustedIssuers  []string
 	ReadOnlyIssuers []string
+	// CacheDir stores every issuer's discovery document and key set, so the
+	// service starts and verifies tokens while the provider cannot be
+	// reached. Whoever can write there can forge tokens: keep it as private
+	// as the keys directory. Empty stores nothing.
+	CacheDir string
 	// Now overrides the clock (tests only).
 	Now func() time.Time
 }
@@ -143,6 +152,8 @@ type Verifier struct {
 	endpoints   Endpoints
 	groupsClaim string
 	now         func() time.Time
+	// cached fetches through the disk cache; nil without Options.CacheDir.
+	cached *http.Client
 }
 
 // New discovers every issuer in opts and returns a Verifier. Signing keys
@@ -150,17 +161,9 @@ type Verifier struct {
 // twice, or as both trusted and read-only, is an error: silently picking one
 // would leave the operator guessing which access its tokens get.
 func New(ctx context.Context, opts Options) (*Verifier, error) {
-	if opts.Issuer == "" || opts.Audience == "" {
-		return nil, errors.New("oidcauth: issuer and audience must not be empty")
-	}
-
-	v := &Verifier{issuers: map[string]issuer{}, groupsClaim: opts.GroupsClaim, now: opts.Now}
-	if v.groupsClaim == "" {
-		v.groupsClaim = "groups"
-	}
-
-	if v.now == nil {
-		v.now = time.Now
+	v, err := newVerifier(&opts)
+	if err != nil {
+		return nil, err
 	}
 
 	clientID := opts.ClientID
@@ -168,7 +171,7 @@ func New(ctx context.Context, opts Options) (*Verifier, error) {
 		clientID = opts.Audience
 	}
 
-	main, err := gooidc.NewProvider(ctx, opts.Issuer)
+	main, err := v.discover(ctx, opts.Issuer)
 	if err != nil {
 		return nil, fmt.Errorf("oidcauth: discovery for %q: %w", opts.Issuer, err)
 	}
@@ -195,6 +198,47 @@ func New(ctx context.Context, opts Options) (*Verifier, error) {
 	return v, nil
 }
 
+// newVerifier returns a Verifier without issuers.
+func newVerifier(opts *Options) (*Verifier, error) {
+	if opts.Issuer == "" || opts.Audience == "" {
+		return nil, errors.New("oidcauth: issuer and audience must not be empty")
+	}
+
+	v := &Verifier{issuers: map[string]issuer{}, groupsClaim: opts.GroupsClaim, now: opts.Now}
+	if v.groupsClaim == "" {
+		v.groupsClaim = "groups"
+	}
+
+	if v.now == nil {
+		v.now = time.Now
+	}
+
+	if opts.CacheDir == "" {
+		return v, nil
+	}
+
+	var err error
+
+	v.cached, err = newDiskCacheClient(opts.CacheDir)
+
+	return v, err
+}
+
+// discover reads the discovery document of iss, through the disk cache if
+// there is one, which then also gets the key set.
+func (v *Verifier) discover(ctx context.Context, iss string) (*gooidc.Provider, error) {
+	if v.cached == nil {
+		return gooidc.NewProvider(ctx, iss)
+	}
+
+	p, err := gooidc.NewProvider(gooidc.ClientContext(ctx, v.cached), iss)
+	if err != nil {
+		return nil, err
+	}
+
+	return p, warmKeySet(ctx, v.cached, p)
+}
+
 // config returns the go-oidc config for audience; empty skips the check.
 func (v *Verifier) config(audience string) *gooidc.Config {
 	return &gooidc.Config{
@@ -212,7 +256,7 @@ func (v *Verifier) add(ctx context.Context, iss, audience string, readOnly bool)
 		return fmt.Errorf("oidcauth: issuer %s is configured twice", iss)
 	}
 
-	p, err := gooidc.NewProvider(ctx, iss)
+	p, err := v.discover(ctx, iss)
 	if err != nil {
 		return fmt.Errorf("oidcauth: discovery for %q: %w", iss, err)
 	}

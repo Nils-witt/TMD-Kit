@@ -21,6 +21,7 @@ Lint uses the strict configuration shared by the TMD repositories, `.golangci.ya
 - One directory per package, as listed in the [overview](../README.md#packages).
 - `internal/fanout`: the RabbitMQ connection handling of `logoutbus` and `userbus`.
 - `tokens/internal/tokendb`: the SQL both token tables share.
+- `replica/migrations`: the goose migrations of the change log, with the trigger function.
 - `tokens/migrations`: the goose migrations of the token tables.
 
 ## CI

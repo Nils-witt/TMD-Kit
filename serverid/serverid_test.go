@@ -1,6 +1,7 @@
 package serverid
 
 import (
+	"errors"
 	"os"
 	"path/filepath"
 	"testing"
@@ -118,5 +119,36 @@ func TestEnsureServerUUIDReplacesLegacyVersion(t *testing.T) {
 
 	if len(entries) != 1 {
 		t.Fatalf("keys dir has %d entries, want only %s (temp file left behind?)", len(entries), FileName)
+	}
+}
+
+func TestLoad(t *testing.T) {
+	t.Parallel()
+
+	dir := t.TempDir()
+
+	if _, err := Load(dir); !os.IsNotExist(errors.Unwrap(err)) {
+		t.Errorf("Load of an empty directory: %v, want a missing file", err)
+	}
+
+	if entries, err := os.ReadDir(dir); err != nil || len(entries) != 0 {
+		t.Errorf("Load wrote %v, %v", entries, err)
+	}
+
+	want, _, err := EnsureServerUUID(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if got, err := Load(dir); err != nil || got != want {
+		t.Errorf("Load = %s, %v, want %s", got, err, want)
+	}
+
+	if err := os.WriteFile(filepath.Join(dir, FileName), []byte(uuid.NewString()), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	if _, err := Load(dir); err == nil {
+		t.Error("Load accepted a UUIDv4")
 	}
 }

@@ -11,6 +11,7 @@
   - [Authentication](/user/auth.md)
   - [Static API and MCP tokens](/user/tokens.md)
   - [Message buses](/user/buses.md)
+  - [Read-only caches](/user/replica.md)
   - [Health, logging and build info](/user/runtime.md)
 
 - Development
