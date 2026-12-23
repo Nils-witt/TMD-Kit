@@ -13,7 +13,6 @@ import (
 	"time"
 
 	"github.com/google/uuid"
-	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"nilswitt.dev/tmd-kit/replica"
@@ -35,8 +34,8 @@ type Options struct {
 	Tables  replica.Tables
 	// URL picks this service's origin of another instance.
 	URL func(in *replica.Instance) string
-	// OnApplied is replica.FollowerOptions'. May be nil.
-	OnApplied func(ctx context.Context, tx pgx.Tx, tables []string) error
+	// OnCommitted is replica.FollowerOptions'. May be nil.
+	OnCommitted func(ctx context.Context, tables []string)
 	// Files is replica.HandlerOptions'. May be nil.
 	Files func(ctx context.Context, digest string) (io.ReadSeekCloser, error)
 	Log   *slog.Logger
@@ -160,7 +159,7 @@ func (n *Node) follow() error {
 	}
 
 	f, err := replica.NewFollower(n.store, replica.FollowerOptions{
-		SourceKey: key, OnApplied: n.opts.OnApplied, Log: n.opts.Log,
+		SourceKey: key, OnCommitted: n.opts.OnCommitted, Log: n.opts.Log,
 		Remotes: func(ctx context.Context) (replica.Remotes, error) {
 			list, err := n.Remotes(ctx)
 			if err != nil {

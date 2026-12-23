@@ -58,6 +58,9 @@ type FollowerOptions struct {
 	// sorted names of the changed tables: triggers did not run, so this is
 	// where to notify the service's listeners.
 	OnApplied func(ctx context.Context, tx pgx.Tx, tables []string) error
+	// OnCommitted is OnApplied after the commit, for a service that keeps
+	// data in memory. The next sync waits for it.
+	OnCommitted func(ctx context.Context, tables []string)
 	// Retention is how long batches are kept for peers; 0 is
 	// DefaultRetention.
 	Retention time.Duration
@@ -372,10 +375,12 @@ func (f *Follower) openBatch(e Envelope, st *logState) (*payload, error) {
 	return p, nil
 }
 
-// inApplyTx runs do in a transaction without triggers, tells OnApplied which
-// tables it touched, and commits.
+// inApplyTx runs do in a transaction without triggers and commits it, telling
+// OnApplied and OnCommitted which tables it touched.
 func (f *Follower) inApplyTx(ctx context.Context, do func(tx pgx.Tx, touched map[string]struct{}) error) error {
-	return pgx.BeginFunc(ctx, f.store.pool, func(tx pgx.Tx) error {
+	touched := map[string]struct{}{}
+
+	err := pgx.BeginFunc(ctx, f.store.pool, func(tx pgx.Tx) error {
 		if _, err := tx.Exec(ctx, `SELECT pg_advisory_xact_lock($1)`, stateLockID); err != nil {
 			return fmt.Errorf("locking: %w", err)
 		}
@@ -384,7 +389,6 @@ func (f *Follower) inApplyTx(ctx context.Context, do func(tx pgx.Tx, touched map
 			return err
 		}
 
-		touched := map[string]struct{}{}
 		if err := do(tx, touched); err != nil {
 			return err
 		}
@@ -399,6 +403,11 @@ func (f *Follower) inApplyTx(ctx context.Context, do func(tx pgx.Tx, touched map
 
 		return nil
 	})
+	if err == nil && len(touched) > 0 && f.opts.OnCommitted != nil {
+		f.opts.OnCommitted(ctx, slices.Sorted(maps.Keys(touched)))
+	}
+
+	return err
 }
 
 // loadSnapshot replaces the data with the newest snapshot of r. The chunks

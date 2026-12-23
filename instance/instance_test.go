@@ -32,6 +32,7 @@ type stack struct {
 	api              *httptest.Server
 	// units serves the Node, once it is open.
 	units   *httptest.Server
+	commits atomic.Int64
 	handler atomic.Pointer[http.Handler]
 }
 
@@ -92,6 +93,16 @@ func (s *stack) open(t *testing.T, pool *pgxpool.Pool, cfg Config) *Node {
 	n, err := Open(t.Context(), pool, cfg, Options{
 		Service: "units", Schema: "1", Tables: replica.Tables{Replicated: []replica.Table{{Name: "units"}}},
 		URL: func(in *replica.Instance) string { return in.UnitsURL },
+		OnCommitted: func(ctx context.Context, tables []string) {
+			var rows int
+			// Not in the transaction: the rows are already visible. Without
+			// ctx, as stopping the node may cancel it right after the commit.
+			if err := pool.QueryRow(context.WithoutCancel(ctx), "SELECT count(*) FROM units").Scan(&rows); err != nil || rows == 0 || len(tables) != 1 {
+				t.Errorf("OnCommitted(%v) sees %d rows, %v", tables, rows, err)
+			}
+
+			s.commits.Add(1)
+		},
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -197,6 +208,10 @@ func TestNode_CachesFollowTheCloudAndEachOther(t *testing.T) {
 	cloud.units.Close()
 	start(t, nodeB)
 	hasUnits(t, bDB, 2)
+
+	if b.commits.Load() < 2 {
+		t.Errorf("OnCommitted ran %d times", b.commits.Load())
+	}
 
 	if st, ok := nodeB.StatusFields(t.Context()).(replica.Status); !ok || st.Role != replica.RoleCache || st.Epoch == "" {
 		t.Errorf("StatusFields = %+v", st)

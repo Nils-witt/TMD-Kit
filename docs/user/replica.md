@@ -27,7 +27,7 @@ store, err := replica.Setup(ctx, pool, replica.SetupOptions{
 What to know:
 
 - **Every table must be listed** as replicated or local; `Setup` fails otherwise. Replicated tables need a primary key. A table with secrets or personal data that must not leave the cloud belongs in `Local`, and an audit log that repeats its values needs `OmitColumn`.
-- **Triggers and foreign keys do not run on a cache.** Notify listeners in `FollowerOptions.OnApplied`. A foreign key into a local table may point nowhere.
+- **Triggers and foreign keys do not run on a cache.** Notify listeners in `FollowerOptions.OnApplied`, or in `OnCommitted` when they are in the same process. A foreign key into a local table may point nowhere.
 - **The same schema on both sides.** Instances with a different `Schema` or table list do not exchange data (`ErrSchema`): the cache keeps serving what it has until it is updated. Each change of either starts a new epoch, so every cache loads a snapshot after a migration.
 - **After a restore** of the source, restart the service. Caches notice that the log changed. Call `Store.NewEpoch` when data was changed while the triggers were off.
 - **A JSON `null`** in a `json` or `jsonb` column arrives as an SQL `NULL`.
