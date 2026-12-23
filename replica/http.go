@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"net"
 	"net/http"
 	"net/url"
 	"strconv"
@@ -27,6 +28,15 @@ const (
 	maxWait       = 30 * time.Second
 	waitInterval  = time.Second
 	clientTimeout = 5 * time.Minute
+	// headerTimeout is how long an instance may take to begin its answer.
+	// A vehicle that loses its connection is not told, so without a limit it
+	// would wait clientTimeout before asking its peers.
+	headerTimeout = maxWait + 15*time.Second
+	dialTimeout   = 10 * time.Second
+	// pingAfter and pingTimeout find out that an HTTP/2 connection is dead,
+	// which would otherwise be used again after a timeout.
+	pingAfter   = 15 * time.Second
+	pingTimeout = 10 * time.Second
 	// maxAnswerBytes bounds an answer: maxResponseBytes and one row as large
 	// as PostgreSQL's jsonb may get in practice, as base64.
 	maxAnswerBytes = 128 << 20
@@ -298,14 +308,36 @@ func NewClient(opts ClientOptions) (*Client, error) {
 	}
 
 	if opts.HTTP == nil {
-		opts.HTTP = &http.Client{
-			Timeout: clientTimeout,
-			// The token is for this instance only.
-			CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
-		}
+		opts.HTTP = newHTTPClient(sharedTransport)
 	}
 
 	return &Client{opts: opts, base: base, signer: signer}, nil
+}
+
+// sharedTransport keeps the connections of all clients: a service creates new
+// ones whenever the list of instances is read.
+var sharedTransport = newTransport(headerTimeout)
+
+func newTransport(headerTimeout time.Duration) *http.Transport {
+	return &http.Transport{
+		Proxy:                 http.ProxyFromEnvironment,
+		DialContext:           (&net.Dialer{Timeout: dialTimeout}).DialContext,
+		ForceAttemptHTTP2:     true,
+		HTTP2:                 &http.HTTP2Config{SendPingTimeout: pingAfter, PingTimeout: pingTimeout},
+		TLSHandshakeTimeout:   dialTimeout,
+		ResponseHeaderTimeout: headerTimeout,
+		IdleConnTimeout:       90 * time.Second,
+		MaxIdleConns:          100,
+	}
+}
+
+func newHTTPClient(transport *http.Transport) *http.Client {
+	return &http.Client{
+		Transport: transport,
+		Timeout:   clientTimeout,
+		// The token is for this instance only.
+		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
+	}
 }
 
 // Status implements Remote.
