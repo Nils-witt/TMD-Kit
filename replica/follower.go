@@ -229,18 +229,33 @@ func (f *Follower) pull(ctx context.Context, r Remote, isSource bool, wait time.
 		}
 	}
 
-	err = f.follow(ctx, r, remote.Position, wait)
-	if errors.Is(err, ErrGone) || isSource && errors.Is(err, errDiverged) {
-		if err = f.loadSnapshot(ctx, r, isSource); err == nil {
-			err = f.follow(ctx, r, remote.Position, 0)
-		}
+	if err := f.catchUp(ctx, r, isSource, remote.Position, 0); err != nil {
+		return err
 	}
 
-	if err != nil {
+	// Before waiting for the next change, which can take long: the cache is
+	// complete now.
+	if err := f.markSynced(ctx, isSource, remote); err != nil || wait <= 0 {
+		return err
+	}
+
+	if err := f.catchUp(ctx, r, isSource, remote.Position, wait); err != nil {
 		return err
 	}
 
 	return f.markSynced(ctx, isSource, remote)
+}
+
+// catchUp is follow, loading a snapshot where r cannot continue.
+func (f *Follower) catchUp(ctx context.Context, r Remote, isSource bool, target int64, wait time.Duration) error {
+	err := f.follow(ctx, r, target, wait)
+	if errors.Is(err, ErrGone) || isSource && errors.Is(err, errDiverged) {
+		if err = f.loadSnapshot(ctx, r, isSource); err == nil {
+			err = f.follow(ctx, r, target, 0)
+		}
+	}
+
+	return err
 }
 
 // follow applies the batches after the cache's position until it holds the

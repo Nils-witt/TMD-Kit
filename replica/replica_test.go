@@ -324,6 +324,7 @@ func TestReplica(t *testing.T) {
 		{"refuses unknown instances", testHandlerAuth},
 		{"records nothing once disabled", testDisable},
 		{"downloads files", testFiles},
+		{"is in sync before waiting", testSyncedBeforeWaiting},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -915,5 +916,46 @@ func testHandlerAuth(t *testing.T, c *cluster) {
 
 	if _, err := replica.NewClient(replica.ClientOptions{BaseURL: "http://cloud.example", RemoteID: "a", ID: "b", Key: c.key}); err == nil {
 		t.Error("a client accepted plain http")
+	}
+}
+
+// waiting is a remote that reports when it is asked to wait for a change,
+// and then has none.
+type waiting struct {
+	replica.Remote
+
+	onWait func()
+}
+
+func (w waiting) Batches(ctx context.Context, epoch string, after int64, wait time.Duration) ([]replica.Envelope, error) {
+	if wait > 0 {
+		w.onWait()
+	}
+
+	return w.Remote.Batches(ctx, epoch, after, 0)
+}
+
+// testSyncedBeforeWaiting: a cache is in sync before it waits for the next
+// change, which may not come for long.
+func testSyncedBeforeWaiting(t *testing.T, c *cluster) {
+	t.Helper()
+
+	src := c.source(t, "synced_src")
+	exec(t, src.pool, `INSERT INTO missions (id, name) VALUES (1, 'first')`)
+	src.sequence(t)
+	src.snapshot(t)
+
+	ca := c.cache(t, "synced_cache", replica.Remotes{})
+	waits := 0
+	ca.remotes.Source = waiting{Remote: serve(t, src.store, c.key), onWait: func() {
+		waits++
+
+		if status(t, ca.store).SyncedAt.IsZero() {
+			t.Error("waits for the next change without having recorded the sync")
+		}
+	}}
+
+	if err := ca.follower.Sync(t.Context(), time.Second); err != nil || waits != 1 {
+		t.Errorf("Sync: %v, waited %d times", err, waits)
 	}
 }
