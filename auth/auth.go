@@ -33,6 +33,9 @@ const (
 	MethodOIDC     Method = "oidc"
 	MethodAPIToken Method = "api_token"
 	MethodMCPToken Method = "mcp_token"
+	// MethodCertificate is a client certificate that a trusted proxy verified
+	// (proxyauth). Middleware never yields it: the service sets it.
+	MethodCertificate Method = "client_certificate"
 )
 
 // Principal is the caller of a request.

@@ -30,7 +30,7 @@ The handler reads the caller with `auth.From(c)` or `auth.FromContext(ctx)`:
 
 | Field | Meaning |
 |---|---|
-| `Method` | `oidc`, or the kind of static token |
+| `Method` | `oidc`, the kind of static token, or `client_certificate`, which a service sets itself (see below) |
 | `Subject` | The OIDC `sub`, or a token's owner: a user's `sub` or `service:<client>` |
 | `OwnerKind` | `user` or `service` |
 | `ReadOnly` | Set for the tokens of a read-only issuer |
@@ -38,6 +38,35 @@ The handler reads the caller with `auth.From(c)` or `auth.FromContext(ctx)`:
 | `ExpiresAt` | When the credential expires; zero for never |
 
 `IsOIDC()` is true for a sign-in with the provider with full access, which is what the token routes require.
+
+## Client certificates: `proxyauth`
+
+A reverse proxy that terminates mTLS names the client it verified in a header, by the certificate's common name. `proxyauth.Authenticator` decides for every service in the same way whether that name authenticates a request:
+
+- **Only from `TRUSTED_PROXIES`**, judged by the direct peer. From anyone else the header is ignored and logged.
+- **Only once.** A repeated header is ignored and logged: the proxy appended its value to the client's own instead of overwriting it.
+- **A token wins.** With an `Authorization` header the certificate is not looked at, not even when the token is rejected. A service that also takes tokens from elsewhere, such as `?token=`, checks for those first.
+- **Never on a WebSocket handshake**, which any site could open in the user's name. An endpoint that checks the `Origin` header itself calls `CommonNameForWebSocket`.
+
+- **No writes from other sites.** A browser adds the certificate by itself, so a request other than GET, HEAD or OPTIONS that it sends for another site doesn't count, unless that site is one of the service's CORS origins. Clients that are not browsers are not affected.
+
+```go
+certificates, err := proxyauth.New(cfg.ProxyAuth, corsOrigins)
+// ...
+if name, ok := certificates.CommonName(r); ok {
+    // Find the user by username, or by email with proxyauth.MatchEmail.
+}
+```
+
+The service finds the user, by the same rules everywhere: a name that is no user's, a disabled user's or several users' gets 401, and a known one acts as that user, writes included. Only the token routes refuse certificates. Where the users come from differs:
+
+| Service | Its users |
+|---|---|
+| API | The LDAP directory |
+| Tile server | Its accounts, created by the first access token of a user |
+| address-serv | Who signed in there with a full-access token, with the groups that token named |
+
+A service with its own list wraps its `userbus` handler in `userbus.DisableUsers`, so that a user disabled in the directory is no longer found ([User events](buses.md#user-events-userbus)).
 
 ## Back-channel logouts: `logout`
 

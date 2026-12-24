@@ -28,4 +28,4 @@ The API, whose LDAP sync is the source of truth for users, publishes changes of 
 {"type":"user.disabled","sub":"<entryUUID>","at":"2026-12-07T12:00:00Z"}
 ```
 
-`userbus.RevokeTokens` is the handler that revokes the disabled user's static tokens. Consumers ignore event types they don't know, so new types can be added without a new version.
+`userbus.RevokeTokens` is the handler that revokes the disabled user's static tokens. `userbus.DisableUsers` wraps it in a service that finds the users of [client certificates](auth.md#client-certificates-proxyauth) in its own list: the user is disabled there too, until they sign in with a token issued after the event. Consumers ignore event types they don't know, so new types can be added without a new version.

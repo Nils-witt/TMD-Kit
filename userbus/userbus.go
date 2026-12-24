@@ -195,3 +195,25 @@ func RevokeTokens(r OwnerRevoker, log *slog.Logger) Handler {
 		return nil
 	}
 }
+
+// UserDisabler keeps a user from signing in with a client certificate.
+type UserDisabler interface {
+	// DisableUser disables the user of the OIDC subject, known or not, from
+	// the time at on: until they sign in with a token issued after it.
+	DisableUser(ctx context.Context, subject string, at time.Time) error
+}
+
+// DisableUsers returns the Handler of a service that finds the accounts of
+// client certificates (proxyauth) in its own list of users: it disables a
+// disabled user there, and then hands every event to next.
+func DisableUsers(d UserDisabler, next Handler) Handler {
+	return func(ctx context.Context, e Event) error {
+		if e.Type == TypeUserDisabled {
+			if err := d.DisableUser(ctx, e.Sub, e.At); err != nil {
+				return fmt.Errorf("disabling a user: %w", err)
+			}
+		}
+
+		return next(ctx, e)
+	}
+}

@@ -24,6 +24,16 @@ tmd-kit reads no environment itself. Services embed its config structs in their 
 
 Pass `cfg.OIDC.Options()` to `oidcauth.New`.
 
+## `proxyauth.Config`
+
+| Variable | Default | Meaning |
+|---|---|---|
+| `PROXY_AUTH_HEADER` | empty (off) | The header in which an mTLS proxy passes the client certificate's common name (the CN alone, not the subject DN), e.g. `X-SSL-Client-CN`. Requires `TRUSTED_PROXIES` |
+| `PROXY_AUTH_MATCH` | `username` | The field of an account that name is compared with, ignoring case: `username` or `email` |
+| `TRUSTED_PROXIES` | empty | IP addresses and CIDRs, separated by commas or white space, the header is accepted from |
+
+Call `cfg.ProxyAuth.Validate()`, then pass the struct to `proxyauth.New`. A service that also reads forwarded client addresses uses the same `TRUSTED_PROXIES` for them.
+
 ## Settings the services name themselves
 
 The other packages take an `Options` struct, so each service picks the variable names. They agree on these:
