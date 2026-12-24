@@ -21,6 +21,7 @@ tmd-kit is a library: it has no binary, no image and no settings of its own. The
 | `health` | `GET /health`, `GET /ready`, `GET /api/status` and the `healthcheck` subcommand of the distroless images ([Health, logging and build info](user/runtime.md)) |
 | `buildinfo` | The build of the running binary, set with `-ldflags` |
 | `logging` | The slog logger, configured by `LOG_LEVEL` and `LOG_FORMAT`, with request IDs |
+| `configlog` | Logs every environment variable a service reads at startup, secrets masked ([Health, logging and build info](user/runtime.md#startup-configuration-configlog)) |
 | `serverid`, `serverkey` | A persistent instance UUID and RSA key pair in the keys directory (the tile and units servers' sync) |
 
 ## How these docs are organized

@@ -17,7 +17,7 @@ A TMD service uses the kit in this order:
    }
    ```
 
-3. **Logging.** `log := logging.New(os.Stdout, cfg.Logging)`, and `logging.WithRequestID` in the request middleware.
+3. **Logging.** `log := logging.New(os.Stdout, cfg.Logging)`, and `logging.WithRequestID` in the request middleware. Then `configlog.Log[config.Config](log, nil)`, which logs the configuration the service starts with ([Startup configuration](runtime.md#startup-configuration-configlog)).
 4. **Database.** Run the service's own migrations, then `tokens.Migrate`.
 5. **Auth.** Build an `oidcauth.Verifier`, the token services and the logout service, then mount `auth.Middleware` before `tokenhttp.Register` and the service's own routes ([Authentication](auth.md), [Static API and MCP tokens](tokens.md)).
 6. **Buses.** Start `servicebus`, `logoutbus` and `userbus` on the shared broker ([Message buses](buses.md)).
