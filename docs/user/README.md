@@ -8,7 +8,7 @@ go get nilswitt.dev/tmd-kit@latest
 
 A TMD service uses the kit in this order:
 
-1. **Configuration.** Embed `logging.Config` and `oidcauth.Config` in the service's caarlos0/env `Config`, so the variable names match every other service ([Environment variables](../configuration/environment.md)).
+1. **Configuration.** Embed `logging.Config`, `oidcauth.Config` and, for client certificates, `proxyauth.Config` in the service's caarlos0/env `Config`, so the variable names match every other service ([Environment variables](../configuration/environment.md)).
 2. **Healthcheck subcommand.** Before anything else in `main`, answer the container's healthcheck:
 
    ```go
