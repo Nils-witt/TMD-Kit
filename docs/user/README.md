@@ -31,5 +31,6 @@ The services upgrade at different times, so some of what the kit does is a contr
 
 - **Wire formats.** The messages of `tmd.services`, `oidc.logout` and `tmd.users` are pinned by contract tests (`*/contract_test.go`) with golden messages. A change an older service can't read needs a new schema version, which every service must learn to read before any service sends it.
 - **The replica log and offline passes.** Source and caches are updated at different times: `TestContract_*` in `replica` and `offlinepass` pin the formats. The migrations in `replica/migrations` run in every service's database, and released ones are never edited.
+- **Screen tokens.** The API signs them and the tile server reads them: `TestContract_TokenFormat` in `screentoken` pins the claims.
 - **Token tables.** The migrations in `tokens/migrations` run in every service's database. Released migrations are never edited.
 - **Token format.** `tmd_<service>_<kind>_<secret>`, matched by secret scanners ([Static API and MCP tokens](tokens.md#token-format)).

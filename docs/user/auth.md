@@ -73,3 +73,13 @@ A service with its own list wraps its `userbus` handler in `userbus.DisableUsers
 `logout.Service` applies sign-outs at the provider: those it receives as OIDC back-channel logout tokens, and those another service received, which arrive over `logoutbus` ([Message buses](buses.md#sign-outs-logout-and-logoutbus)). A logout revokes the provider's access tokens issued before it, and ends the service's own sessions started before it when it has any. Logouts are kept for `DefaultRetention` (24 hours).
 
 `logout.ID(issuer, jti)` names a logout; it is part of the wire contract.
+
+## Screens: `screentoken`
+
+A screen shows a dashboard without a user signed in, so it has no access token for the tile server. The API gives it a JWT signed with the API's `serverkey`, valid for 10 minutes (`TTL`). It names the screen, the maps of the map view it was sent, and the user who sent it.
+
+- The API issues it with `Issuer.Issue` and serves its public key with `KeyHandler` at `KeyPath` (`/auth/screen-key`), without a sign-in.
+- The tile server picks these tokens by their issuer (`TokenIssuer`) and checks them with `Verifier`. It must let a token read only the maps it names, and only those its user may see at that moment, so taking a map away from the user takes it away from the screen too.
+- The verifier fetches the key with the first token, and again when a signature does not match, at most every 30 seconds. An error that does not wrap `ErrInvalid` means the key could not be fetched, not that the token is wrong.
+- Whoever answers `Options.KeyURL` can forge tokens: use the API's address inside the deployment, or https.
+- `ErrInvalid` also covers offline passes and any other JWT signed with the same key.
