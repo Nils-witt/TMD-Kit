@@ -20,9 +20,25 @@ tmd-kit reads no environment itself. Services embed its config structs in their 
 | `OIDC_TRUSTED_ISSUERS` | empty | Comma-separated issuers of other applications whose users get full access, for the same audience |
 | `OIDC_READONLY_ISSUERS` | empty | Comma-separated issuers whose principals are read-only, whatever their audience |
 | `OIDC_DISCOVERY_TIMEOUT` | `15s` | Bound on discovering every issuer at startup |
+| `OIDC_MAX_TOKEN_LIFETIME` | `24h` | Access tokens valid for longer are refused. `OIDC_LOGOUT_RETENTION` must be at least 5 minutes longer |
 | `OIDC_CACHE_DIR` | empty | Where to keep the discovery documents and key sets, so the service starts and checks tokens while the provider cannot be reached. Whoever can write there can forge tokens. Empty keeps nothing |
 
 Pass `cfg.OIDC.Options()` to `oidcauth.New`.
+
+## `auth.FailureConfig`
+
+| Variable | Default | Meaning |
+|---|---|---|
+| `RATE_LIMIT_AUTH_FAILURES_PER_MINUTE` | `60` | How many different credentials of one client address may be rejected in a minute before it gets 429; `0` turns the limit off |
+
+## `tokenhttp.Config`
+
+| Variable | Default | Meaning |
+|---|---|---|
+| `TOKEN_MAX_LIFETIME` | `8760h` (a year) | How long a static token may be valid, and is without an expiry; `0` allows tokens that never expire |
+| `TOKEN_LOGIN_MAX_AGE` | `15m` | How recently the user must have signed in at the provider to issue a static token; `0` does not ask |
+
+Call `Validate()` on both.
 
 ## `proxyauth.Config`
 
@@ -40,6 +56,7 @@ The other packages take an `Options` struct, so each service picks the variable 
 
 | Setting | Package | Note |
 |---|---|---|
+| `OIDC_LOGOUT_RETENTION` | `logout` | How long a logout is remembered, `48h`; check it with `logout.CheckRetention` |
 | The broker URL | `servicebus`, `logoutbus`, `userbus` | `amqp://user:pass@host:5672/vhost`, or `amqps://` for TLS |
 | The shared service secret | `servicebus` | The same in every service, at least 32 bytes (`servicebus.MinSecretLen`) |
 | The keys directory | `serverid`, `serverkey` | Holds `server.uuid` and the RSA key pair; keep it on a volume |

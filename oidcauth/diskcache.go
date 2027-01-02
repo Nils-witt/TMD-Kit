@@ -5,10 +5,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
-	"encoding/json"
-	"errors"
 	"fmt"
-	"io"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -17,13 +14,9 @@ import (
 	gooidc "github.com/coreos/go-oidc/v3/oidc"
 )
 
-const (
-	// maxCachedDocument bounds a discovery document or key set.
-	maxCachedDocument = 1 << 20
-	// cachedFetchTimeout bounds a request that a stored copy can answer, so
-	// a link that swallows packets does not hold up the start or a login.
-	cachedFetchTimeout = 5 * time.Second
-)
+// cachedFetchTimeout bounds a request that a stored copy can answer, so a
+// link that swallows packets does not hold up the start or a login.
+const cachedFetchTimeout = 5 * time.Second
 
 // diskCache is the transport of the verifier's requests, which only read
 // discovery documents and key sets. It stores each answer in dir and gives
@@ -33,13 +26,13 @@ type diskCache struct {
 	next http.RoundTripper
 }
 
-// newDiskCacheClient returns a client fetching through a diskCache in dir.
-func newDiskCacheClient(dir string) (*http.Client, error) {
+// newDiskCache returns a diskCache in dir, which it creates.
+func newDiskCache(dir string) (*diskCache, error) {
 	if err := os.MkdirAll(dir, 0o750); err != nil {
 		return nil, fmt.Errorf("oidcauth: creating the cache directory: %w", err)
 	}
 
-	return &http.Client{Transport: &diskCache{dir: dir, next: http.DefaultTransport}}, nil
+	return &diskCache{dir: dir, next: http.DefaultTransport}, nil
 }
 
 // RoundTrip implements http.RoundTripper.
@@ -87,37 +80,7 @@ func (d *diskCache) fetch(req *http.Request, hasStored bool) ([]byte, error) {
 		req = req.Clone(ctx)
 	}
 
-	res, err := d.next.RoundTrip(req)
-	if err != nil {
-		return nil, err
-	}
-	defer func() { _ = res.Body.Close() }()
-
-	if res.StatusCode != http.StatusOK {
-		return nil, fmt.Errorf("oidcauth: %s answered %s", req.URL.Redacted(), res.Status)
-	}
-
-	body, err := io.ReadAll(io.LimitReader(res.Body, maxCachedDocument+1))
-	if err != nil {
-		return nil, fmt.Errorf("oidcauth: reading %s: %w", req.URL.Redacted(), err)
-	}
-
-	// Also keeps the page of a captive portal out of the cache.
-	if len(body) > maxCachedDocument || !json.Valid(body) {
-		return nil, errors.New("oidcauth: " + req.URL.Redacted() + " did not answer a JSON document")
-	}
-
-	return body, nil
-}
-
-func jsonResponse(req *http.Request, body []byte) *http.Response {
-	return &http.Response{
-		Status: "200 OK", StatusCode: http.StatusOK, Proto: "HTTP/1.1", ProtoMajor: 1, ProtoMinor: 1,
-		Header:        http.Header{"Content-Type": {"application/json"}},
-		Body:          io.NopCloser(bytes.NewReader(body)),
-		ContentLength: int64(len(body)),
-		Request:       req,
-	}
+	return fetchDocument(d.next, req)
 }
 
 func writeAtomic(path string, body []byte) error {

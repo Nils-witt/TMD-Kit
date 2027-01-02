@@ -10,8 +10,28 @@ import (
 )
 
 // DefaultRetention is how long a logout is remembered: longer than any
-// access token it revokes lives.
-const DefaultRetention = 24 * time.Hour
+// access token or offline pass it revokes lives (see CheckRetention).
+const DefaultRetention = 48 * time.Hour
+
+// retentionMargin is how much longer a logout must be remembered than what it
+// revokes lives: a pass may still be issued until the logout arrives, and
+// clocks differ.
+const retentionMargin = 5 * time.Minute
+
+// CheckRetention reports an error if logouts kept for retention
+// (OIDC_LOGOUT_RETENTION) are forgotten while a credential they revoke is
+// still valid: an access token or offline pass, each valid for at most one of
+// lifetimes. Such a credential would work again.
+func CheckRetention(retention time.Duration, lifetimes ...time.Duration) error {
+	for _, l := range lifetimes {
+		if retention < l+retentionMargin {
+			return fmt.Errorf("OIDC_LOGOUT_RETENTION %s must be at least %s: the access tokens and offline passes a logout revokes live up to %s",
+				retention, l+retentionMargin, l)
+		}
+	}
+
+	return nil
+}
 
 // syncInterval is how often the logouts other instances stored are
 // loaded, and the unannounced ones announced again.

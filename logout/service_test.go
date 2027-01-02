@@ -343,3 +343,30 @@ func TestService_WithoutSessions(t *testing.T) {
 		t.Error("a token of another session is revoked")
 	}
 }
+
+func TestCheckRetention(t *testing.T) {
+	t.Parallel()
+
+	const day = 24 * time.Hour
+
+	tests := []struct {
+		name      string
+		retention time.Duration
+		lifetimes []time.Duration
+		wantErr   bool
+	}{
+		{name: "the defaults", retention: logout.DefaultRetention, lifetimes: []time.Duration{day, day}},
+		{name: "as long as a token", retention: day, lifetimes: []time.Duration{day}, wantErr: true},
+		{name: "shorter than the pass", retention: 2 * day, lifetimes: []time.Duration{time.Hour, 3 * day}, wantErr: true},
+		{name: "nothing to revoke", retention: time.Minute},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			if err := logout.CheckRetention(tt.retention, tt.lifetimes...); (err != nil) != tt.wantErr {
+				t.Errorf("err = %v, want one: %t", err, tt.wantErr)
+			}
+		})
+	}
+}

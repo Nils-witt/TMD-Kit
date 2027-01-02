@@ -18,6 +18,12 @@ import (
 	"nilswitt.dev/tmd-kit/serverkey"
 )
 
+// The issuer and subject of the access tokens the passes are for.
+const (
+	providerIssuer = "https://auth.example/"
+	userSubject    = "sub-1"
+)
+
 func newKey(t *testing.T) (key *rsa.PrivateKey, publicPEM string) {
 	t.Helper()
 
@@ -45,7 +51,7 @@ func issue(t *testing.T, key *rsa.PrivateKey) string {
 	}
 
 	raw, expires, err := i.Issue(&oidcauth.Principal{
-		Issuer: "https://auth.example/", Subject: "sub-1", Username: "jdoe", Groups: []string{"crew"}, SID: "sid-1",
+		Issuer: providerIssuer, Subject: userSubject, Username: "jdoe", Groups: []string{"crew"}, SID: "sid-1",
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -83,9 +89,40 @@ func TestVerifier_AcceptsAPass(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	same := p.Issuer == "https://auth.example/" && p.Subject == "sub-1" && p.Username == "jdoe" && p.SID == "sid-1"
+	same := p.Issuer == providerIssuer && p.Subject == userSubject && p.Username == "jdoe" && p.SID == "sid-1"
 	if !same || !slices.Equal(p.Groups, []string{"crew"}) || !p.ReadOnly || p.IssuedAt.IsZero() || p.ExpiresAt.IsZero() {
 		t.Errorf("principal = %+v", p)
+	}
+}
+
+// A pass issued after the logout, for an access token issued before it, must
+// count as issued before it.
+func TestVerifier_IssuedAtIsTheAccessTokens(t *testing.T) {
+	t.Parallel()
+
+	key, pub := newKey(t)
+
+	i, err := offlinepass.NewIssuer(key, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	issuedAt := time.Now().Add(-time.Hour).Truncate(time.Second)
+
+	raw, _, err := i.Issue(&oidcauth.Principal{Subject: userSubject, IssuedAt: issuedAt})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	p, err := newVerifier(t, offlinepass.Options{PublicKeyPEM: pub}).Verify(t.Context(), raw)
+	if err != nil || !p.IssuedAt.Equal(issuedAt) {
+		t.Errorf("IssuedAt = %s, %v, want %s", p.IssuedAt, err, issuedAt)
+	}
+
+	// The pass of a cloud that does not send the claim has its own time.
+	p, err = newVerifier(t, offlinepass.Options{PublicKeyPEM: pub}).Verify(t.Context(), issue(t, key))
+	if err != nil || time.Since(p.IssuedAt) > time.Minute {
+		t.Errorf("IssuedAt = %s, %v, want now", p.IssuedAt, err)
 	}
 }
 
@@ -105,7 +142,7 @@ func TestVerifier_RefusesAPass(t *testing.T) {
 			Now: func() time.Time { return time.Now().Add(24*time.Hour + 2*time.Minute) },
 		}},
 		{name: "of a disabled user", raw: issue(t, key), opts: offlinepass.Options{
-			Refuse: func(_ context.Context, p *oidcauth.Principal) (bool, error) { return p.Subject == "sub-1", nil },
+			Refuse: func(_ context.Context, p *oidcauth.Principal) (bool, error) { return p.Subject == userSubject, nil },
 		}},
 		{name: "opaque", raw: "nonsense"},
 	}
@@ -174,7 +211,21 @@ func TestContract_PassFormat(t *testing.T) {
 	t.Parallel()
 
 	key, _ := newKey(t)
-	parts := strings.Split(issue(t, key), ".")
+
+	i, err := offlinepass.NewIssuer(key, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	raw, _, err := i.Issue(&oidcauth.Principal{
+		Issuer: providerIssuer, Subject: userSubject, Username: "jdoe", Groups: []string{"crew"}, SID: "sid-1",
+		IssuedAt: time.Unix(1_700_000_000, 0),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	parts := strings.Split(raw, ".")
 
 	decode := func(part string) map[string]any {
 		b, err := base64.RawURLEncoding.DecodeString(part)
@@ -195,7 +246,7 @@ func TestContract_PassFormat(t *testing.T) {
 	}
 
 	c := decode(parts[1])
-	if c["iss"] != "tmd-offline-pass" || c["aud"] != "tmd-cache" || c["oidc_iss"] != "https://auth.example/" {
+	if c["iss"] != "tmd-offline-pass" || c["aud"] != "tmd-cache" || c["oidc_iss"] != providerIssuer || c["oidc_iat"] != float64(1_700_000_000) {
 		t.Errorf("claims = %v", c)
 	}
 

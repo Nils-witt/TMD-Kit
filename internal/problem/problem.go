@@ -22,8 +22,13 @@ type Details struct {
 
 // Write aborts c with a problem details response.
 func Write(c *gin.Context, status int, detail string) {
+	WriteType(c, status, "about:blank", detail)
+}
+
+// WriteType is Write for a problem clients tell apart by its type.
+func WriteType(c *gin.Context, status int, typ, detail string) {
 	c.Header("Content-Type", ContentType)
 	c.AbortWithStatusJSON(status, Details{
-		Type: "about:blank", Title: http.StatusText(status), Status: status, Detail: detail, Instance: c.Request.URL.Path,
+		Type: typ, Title: http.StatusText(status), Status: status, Detail: detail, Instance: c.Request.URL.Path,
 	})
 }

@@ -6,7 +6,9 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"reflect"
 	"testing"
+	"time"
 
 	"github.com/gin-gonic/gin"
 
@@ -28,6 +30,10 @@ const (
 	service   = "address"
 	clientID  = "tmd"
 	admins    = "admins"
+	adminSub  = "admin-sub"
+
+	tokenName    = "sync"
+	unitsAccount = "service:units"
 )
 
 type holdsAll struct{}
@@ -43,7 +49,7 @@ type stack struct {
 	idp    *oidctest.Provider
 }
 
-func newStack(t *testing.T) *stack {
+func newStack(t *testing.T, configure ...func(*tokenhttp.Options)) *stack {
 	t.Helper()
 
 	pool := testutil.PostgresPool(t)
@@ -71,7 +77,13 @@ func newStack(t *testing.T) *stack {
 
 	r := gin.New()
 	authed := r.Group("", auth.Middleware(auth.Options{Service: service, OIDC: verifier, APITokens: api, MCPTokens: mcp}))
-	tokenhttp.Register(authed, tokenhttp.Options{APITokens: api, MCPTokens: mcp, AdminGroup: admins})
+
+	opts := tokenhttp.Options{APITokens: api, MCPTokens: mcp, AdminGroup: admins}
+	for _, f := range configure {
+		f(&opts)
+	}
+
+	tokenhttp.Register(authed, opts)
 	authed.GET("/api/whoami", func(c *gin.Context) {
 		p, _ := auth.From(c)
 		c.JSON(http.StatusOK, gin.H{"subject": p.Subject, "method": p.Method})
@@ -204,10 +216,10 @@ func TestServiceAccounts(t *testing.T) {
 	t.Parallel()
 
 	s := newStack(t)
-	admin, user := s.user(t, "admin-sub", "users", admins), s.user(t, "alice-sub", "users")
+	admin, user := s.user(t, adminSub, "users", admins), s.user(t, "alice-sub", "users")
 	path := tokenhttp.ServiceAccountsPath + "/units/tokens"
 
-	if code, _ := s.do(t, http.MethodPost, path, user, map[string]any{nameKey: "sync"}); code != http.StatusForbidden {
+	if code, _ := s.do(t, http.MethodPost, path, user, map[string]any{nameKey: tokenName}); code != http.StatusForbidden {
 		t.Errorf("a user issued a service token: %d", code)
 	}
 
@@ -215,13 +227,13 @@ func TestServiceAccounts(t *testing.T) {
 		t.Errorf("a malformed account name: %d", code)
 	}
 
-	code, created := s.do(t, http.MethodPost, path, admin, map[string]any{nameKey: "sync", "expires_at": "2099-01-01T00:00:00Z"})
-	if code != http.StatusCreated || created["owner"] != "service:units" || created["owner_kind"] != "service" ||
-		created["created_by"] != "admin-sub" || created["expires_at"] != "2099-01-01T00:00:00.000Z" {
+	code, created := s.do(t, http.MethodPost, path, admin, map[string]any{nameKey: tokenName, "expires_at": "2099-01-01T00:00:00Z"})
+	if code != http.StatusCreated || created["owner"] != unitsAccount || created["owner_kind"] != "service" ||
+		created["created_by"] != adminSub || created["expires_at"] != "2099-01-01T00:00:00.000Z" {
 		t.Fatalf("POST = %d %v", code, created)
 	}
 
-	if code, who := s.do(t, http.MethodGet, "/api/whoami", field[string](t, created, "token"), nil); code != http.StatusOK || who["subject"] != "service:units" {
+	if code, who := s.do(t, http.MethodGet, "/api/whoami", field[string](t, created, "token"), nil); code != http.StatusOK || who["subject"] != unitsAccount {
 		t.Errorf("using the service token: %d %v", code, who)
 	}
 
@@ -232,6 +244,113 @@ func TestServiceAccounts(t *testing.T) {
 
 	if code, _ := s.do(t, http.MethodDelete, path+"/"+field[string](t, created, "id"), admin, nil); code != http.StatusNoContent {
 		t.Errorf("DELETE = %d", code)
+	}
+}
+
+func TestMaxLifetime(t *testing.T) {
+	t.Parallel()
+
+	now := time.Now().UTC().Truncate(time.Second)
+	s := newStack(t, func(o *tokenhttp.Options) {
+		o.MaxLifetime, o.Now = 24*time.Hour, func() time.Time { return now }
+	})
+	admin := s.user(t, adminSub, admins)
+	latest := now.Add(24 * time.Hour).Format("2006-01-02T15:04:05.000Z07:00")
+
+	for path, scopes := range map[string][]string{
+		tokenhttp.APITokensPath: nil, tokenhttp.MCPTokensPath: {addrRead}, tokenhttp.ServiceAccountsPath + "/units/tokens": nil,
+	} {
+		body := func(expires any) map[string]any {
+			m := map[string]any{nameKey: "x", "expires_at": expires}
+			if scopes != nil {
+				m[scopesKey] = scopes
+			}
+
+			return m
+		}
+
+		if code, created := s.do(t, http.MethodPost, path, admin, body(nil)); code != http.StatusCreated || created["expires_at"] != latest {
+			t.Errorf("%s without an expiry: %d %v, want one at %s", path, code, created, latest)
+		}
+
+		if code, _ := s.do(t, http.MethodPost, path, admin, body(now.Add(time.Hour))); code != http.StatusCreated {
+			t.Errorf("%s within the limit: %d", path, code)
+		}
+
+		if code, _ := s.do(t, http.MethodPost, path, admin, body(now.Add(25*time.Hour))); code != http.StatusBadRequest {
+			t.Errorf("%s beyond the limit: %d", path, code)
+		}
+
+		if code, list := s.do(t, http.MethodGet, path, admin, nil); code != http.StatusOK || list["max_lifetime_seconds"] != float64(86400) {
+			t.Errorf("%s list: %d %v", path, code, list)
+		}
+	}
+}
+
+func TestRecentLogin(t *testing.T) {
+	t.Parallel()
+
+	s := newStack(t, func(o *tokenhttp.Options) { o.LoginMaxAge = 15 * time.Minute })
+
+	for name, tt := range map[string]struct {
+		authTime any
+		allowed  bool
+	}{
+		"just now":     {time.Now().Unix(), true},
+		"an hour ago":  {time.Now().Add(-time.Hour).Unix(), false},
+		"not told":     {nil, false},
+		"not a number": {"now", false},
+	} {
+		c := s.idp.Claims()
+		c["sub"], c["groups"], c["auth_time"] = adminSub, []string{admins}, tt.authTime
+		token := s.idp.Token(t, c)
+
+		for path, scopes := range map[string][]string{
+			tokenhttp.APITokensPath: nil, tokenhttp.MCPTokensPath: {addrRead}, tokenhttp.ServiceAccountsPath + "/units/tokens": nil,
+		} {
+			body := map[string]any{nameKey: "x"}
+			if scopes != nil {
+				body[scopesKey] = scopes
+			}
+
+			code, got := s.do(t, http.MethodPost, path, token, body)
+			if tt.allowed && code != http.StatusCreated {
+				t.Errorf("%s: POST %s = %d %v", name, path, code, got)
+			}
+
+			if !tt.allowed && (code != http.StatusForbidden || got["type"] != tokenhttp.ProblemLoginRequired) {
+				t.Errorf("%s: POST %s = %d %v, want to sign in again", name, path, code, got)
+			}
+
+			if code, list := s.do(t, http.MethodGet, path, token, nil); code != http.StatusOK || list["login_required"] != !tt.allowed {
+				t.Errorf("%s: GET %s = %d %v", name, path, code, list)
+			}
+		}
+	}
+}
+
+func TestOnChange(t *testing.T) {
+	t.Parallel()
+
+	var changes []tokenhttp.Change
+
+	s := newStack(t, func(o *tokenhttp.Options) {
+		o.OnChange = func(_ context.Context, c tokenhttp.Change) { changes = append(changes, c) }
+	})
+	admin := s.user(t, adminSub, admins)
+	path := tokenhttp.ServiceAccountsPath + "/units/tokens"
+
+	_, created := s.do(t, http.MethodPost, path, admin, map[string]any{nameKey: tokenName})
+	id := field[string](t, created, "id")
+	s.do(t, http.MethodPost, tokenhttp.MCPTokensPath, admin, map[string]any{nameKey: "refused"})
+	s.do(t, http.MethodDelete, path+"/"+id, admin, nil)
+
+	want := []tokenhttp.Change{
+		{Action: tokenhttp.ActionIssue, Kind: tokens.KindAPI, TokenID: id, Owner: unitsAccount, By: adminSub, Name: tokenName},
+		{Action: tokenhttp.ActionRevoke, Kind: tokens.KindAPI, TokenID: id, Owner: unitsAccount, By: adminSub},
+	}
+	if !reflect.DeepEqual(changes, want) {
+		t.Errorf("changes = %+v, want %+v", changes, want)
 	}
 }
 

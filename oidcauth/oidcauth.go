@@ -15,17 +15,25 @@
 // signing key, so applications are told apart by issuer. Each token is
 // verified against its own issuer's key set, so one issuer's key never
 // vouches for a token claiming another issuer.
+//
+// The issuer signs its ID tokens with the same key and audience as its access
+// tokens, and a logout revokes tokens by when they were issued. So a token
+// must also carry what only an access token does (scope and azp), and when it
+// was issued, at most Options.MaxTokenLifetime before it expires.
 package oidcauth
 
 import (
+	"cmp"
 	"context"
 	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"net/http"
 	"slices"
 	"strings"
+	"sync"
 	"time"
 
 	gooidc "github.com/coreos/go-oidc/v3/oidc"
@@ -43,8 +51,12 @@ var supportedAlgs = []string{
 	gooidc.EdDSA,
 }
 
-// nbfLeeway tolerates a provider clock running ahead of this one.
-const nbfLeeway = time.Minute
+// clockLeeway tolerates a provider clock running ahead of this one.
+const clockLeeway = time.Minute
+
+// DefaultMaxTokenLifetime is how long an access token may be valid by
+// default.
+const DefaultMaxTokenLifetime = 24 * time.Hour
 
 // Config is the OIDC part of a service's configuration, with the variable
 // names every service shares. Embed it in the service's caarlos0/env Config
@@ -62,6 +74,18 @@ type Config struct {
 	DiscoveryTimeout time.Duration `env:"OIDC_DISCOVERY_TIMEOUT" envDefault:"15s"`
 	// CacheDir keeps the discovery documents and key sets, see Options.
 	CacheDir string `env:"OIDC_CACHE_DIR"`
+	// MaxTokenLifetime refuses access tokens valid for longer. Logouts must be
+	// remembered for longer than this (logout.CheckRetention).
+	MaxTokenLifetime time.Duration `env:"OIDC_MAX_TOKEN_LIFETIME" envDefault:"24h"`
+}
+
+// Validate reports a configuration that makes no sense.
+func (c Config) Validate() error {
+	if c.MaxTokenLifetime <= 0 {
+		return errors.New("OIDC_MAX_TOKEN_LIFETIME must be positive")
+	}
+
+	return nil
 }
 
 // Options returns the Options c configures.
@@ -74,7 +98,7 @@ func (c Config) Options() Options {
 	return Options{
 		Issuer: c.Issuer, Audience: audience, ClientID: c.ClientID, GroupsClaim: c.GroupsClaim,
 		TrustedIssuers: c.TrustedIssuers, ReadOnlyIssuers: c.ReadOnlyIssuers,
-		CacheDir: c.CacheDir,
+		CacheDir: c.CacheDir, MaxTokenLifetime: c.MaxTokenLifetime,
 	}
 }
 
@@ -97,6 +121,13 @@ type Options struct {
 	// reached. Whoever can write there can forge tokens: keep it as private
 	// as the keys directory. Empty stores nothing.
 	CacheDir string
+	// MaxTokenLifetime is how long after its iat an access token may expire;
+	// zero is DefaultMaxTokenLifetime. A longer one would outlive the logout
+	// that revoked it.
+	MaxTokenLifetime time.Duration
+	// Log gets the reason the provider's own tokens are refused; nil is
+	// slog.Default().
+	Log *slog.Logger
 	// Now overrides the clock (tests only).
 	Now func() time.Time
 }
@@ -120,9 +151,13 @@ type Principal struct {
 	Email    string
 	Name     string
 	Groups   []string
-	// IssuedAt is the token's iat (zero when absent), ExpiresAt its exp.
+	// IssuedAt is the token's iat, ExpiresAt its exp. An offline pass has the
+	// iat of the access token it was issued for, which logouts revoke it by.
 	IssuedAt  time.Time
 	ExpiresAt time.Time
+	// AuthTime is when the user last entered their credentials (auth_time),
+	// zero when the provider does not say. Renewing a token keeps it.
+	AuthTime time.Time
 	// SID is the provider session (the sid claim), empty when absent.
 	SID string
 	// ReadOnly is set for the tokens of a read-only issuer.
@@ -151,13 +186,20 @@ type Verifier struct {
 	logout      *gooidc.IDTokenVerifier
 	endpoints   Endpoints
 	groupsClaim string
+	maxLifetime time.Duration
+	log         *slog.Logger
 	now         func() time.Time
-	// cached fetches through the disk cache; nil without Options.CacheDir.
-	cached *http.Client
+	// client fetches discovery documents and key sets.
+	client *http.Client
+	// isCached: client keeps them on disk (Options.CacheDir).
+	isCached bool
+	// warned holds the issuers and reasons warnOnce logged.
+	warned sync.Map
 }
 
 // New discovers every issuer in opts and returns a Verifier. Signing keys
-// are fetched lazily and cached and rotated by go-oidc. An issuer given
+// are fetched lazily and cached and rotated by go-oidc, at most every
+// keyFetchInterval. An issuer given
 // twice, or as both trusted and read-only, is an error: silently picking one
 // would leave the operator guessing which access its tokens get.
 func New(ctx context.Context, opts Options) (*Verifier, error) {
@@ -204,39 +246,48 @@ func newVerifier(opts *Options) (*Verifier, error) {
 		return nil, errors.New("oidcauth: issuer and audience must not be empty")
 	}
 
-	v := &Verifier{issuers: map[string]issuer{}, groupsClaim: opts.GroupsClaim, now: opts.Now}
-	if v.groupsClaim == "" {
-		v.groupsClaim = "groups"
+	if opts.MaxTokenLifetime < 0 {
+		return nil, errors.New("oidcauth: the maximum token lifetime must not be negative")
+	}
+
+	v := &Verifier{
+		issuers: map[string]issuer{}, groupsClaim: cmp.Or(opts.GroupsClaim, "groups"),
+		maxLifetime: cmp.Or(opts.MaxTokenLifetime, DefaultMaxTokenLifetime), log: opts.Log, now: opts.Now,
+		isCached: opts.CacheDir != "",
+	}
+
+	if v.log == nil {
+		v.log = slog.Default()
 	}
 
 	if v.now == nil {
 		v.now = time.Now
 	}
 
-	if opts.CacheDir == "" {
-		return v, nil
+	next := http.DefaultTransport
+
+	if v.isCached {
+		var err error
+		if next, err = newDiskCache(opts.CacheDir); err != nil {
+			return nil, err
+		}
 	}
 
-	var err error
+	v.client = &http.Client{Transport: newFetchLimiter(next, v.now)}
 
-	v.cached, err = newDiskCacheClient(opts.CacheDir)
-
-	return v, err
+	return v, nil
 }
 
-// discover reads the discovery document of iss, through the disk cache if
-// there is one, which then also gets the key set.
+// discover reads the discovery document of iss. With a disk cache, that then
+// also gets the key set.
 func (v *Verifier) discover(ctx context.Context, iss string) (*gooidc.Provider, error) {
-	if v.cached == nil {
-		return gooidc.NewProvider(ctx, iss)
+	// go-oidc also fetches the key sets with this client.
+	p, err := gooidc.NewProvider(gooidc.ClientContext(ctx, v.client), iss)
+	if err != nil || !v.isCached {
+		return p, err
 	}
 
-	p, err := gooidc.NewProvider(gooidc.ClientContext(ctx, v.cached), iss)
-	if err != nil {
-		return nil, err
-	}
-
-	return p, warmKeySet(ctx, v.cached, p)
+	return p, warmKeySet(ctx, v.client, p)
 }
 
 // config returns the go-oidc config for audience; empty skips the check.
@@ -272,7 +323,8 @@ func (v *Verifier) Endpoints() Endpoints {
 }
 
 // Verify checks the signature, issuer, audience, expiry and not-before of
-// rawToken and returns its principal. Failures wrap ErrUnauthenticated.
+// rawToken, and that it is an access token of an acceptable lifetime, and
+// returns its principal. Failures wrap ErrUnauthenticated.
 func (v *Verifier) Verify(ctx context.Context, rawToken string) (Principal, error) {
 	// The issuer picks the key set to verify against, so it is read before
 	// the signature is checked; its verifier checks it again.
@@ -296,11 +348,14 @@ func (v *Verifier) Verify(ctx context.Context, rawToken string) (Principal, erro
 		return Principal{}, fmt.Errorf("%w: decoding claims: %w", ErrUnauthenticated, err)
 	}
 
-	// go-oidc does not check nbf.
-	if nbf, ok := claims["nbf"].(float64); ok {
-		if v.now().Add(nbfLeeway).Before(time.Unix(int64(nbf), 0)) {
-			return Principal{}, fmt.Errorf("%w: token not valid yet", ErrUnauthenticated)
-		}
+	// Stricter than go-oidc, which allows nbf five minutes.
+	if v.now().Add(clockLeeway).Before(timeClaim(claims, "nbf")) {
+		return Principal{}, fmt.Errorf("%w: token not valid yet", ErrUnauthenticated)
+	}
+
+	if err := v.checkAccessToken(tok, claims); err != nil {
+		v.warnOnce(ctx, tok.Issuer, err)
+		return Principal{}, fmt.Errorf("%w: %w", ErrUnauthenticated, err)
 	}
 
 	return Principal{
@@ -312,10 +367,49 @@ func (v *Verifier) Verify(ctx context.Context, rawToken string) (Principal, erro
 		Groups:    stringsClaim(claims, v.groupsClaim),
 		IssuedAt:  tok.IssuedAt,
 		ExpiresAt: tok.Expiry,
+		AuthTime:  timeClaim(claims, "auth_time"),
 		SID:       stringClaim(claims, "sid"),
 		ReadOnly:  is.readOnly,
 		Claims:    claims,
 	}, nil
+}
+
+// The reasons checkAccessToken refuses a token the provider signed.
+var (
+	errNotAccessToken = errors.New("not an access token: it lacks the scope or azp claim")
+	errNoIssueTime    = errors.New("the token does not say when it was issued, or names a time to come")
+	errTooLongLived   = errors.New("the token is valid for longer than OIDC_MAX_TOKEN_LIFETIME")
+)
+
+// checkAccessToken refuses what the provider signed but is no access token a
+// logout could revoke. An ID token has the same issuer, audience and key, and
+// Authentik gives both the same typ, so only the claims tell them apart.
+func (v *Verifier) checkAccessToken(tok *gooidc.IDToken, claims map[string]any) error {
+	// RFC 9068 names the client client_id, Authentik and Keycloak azp.
+	client := cmp.Or(stringClaim(claims, "azp"), stringClaim(claims, "client_id"))
+	if client == "" || stringClaim(claims, "scope") == "" {
+		return errNotAccessToken
+	}
+
+	// A token from the future would escape the logouts until then.
+	if tok.IssuedAt.IsZero() || tok.IssuedAt.After(v.now().Add(clockLeeway)) {
+		return errNoIssueTime
+	}
+
+	if tok.Expiry.Sub(tok.IssuedAt) > v.maxLifetime {
+		return errTooLongLived
+	}
+
+	return nil
+}
+
+// warnOnce logs why a token the provider signed is refused, once for each
+// issuer and reason: it is a setting of the provider that refuses everyone,
+// and the caller is not told.
+func (v *Verifier) warnOnce(ctx context.Context, iss string, reason error) {
+	if _, seen := v.warned.LoadOrStore(iss+" "+reason.Error(), struct{}{}); !seen {
+		v.log.WarnContext(ctx, "a token the OpenID provider signed is refused; further ones are not logged", "issuer", iss, "error", reason)
+	}
 }
 
 // LooksLikeJWT reports whether raw has the shape of a JWS compact
@@ -350,6 +444,16 @@ func unverifiedIssuer(rawToken string) (string, error) {
 func stringClaim(claims map[string]any, key string) string {
 	s, _ := claims[key].(string)
 	return s
+}
+
+// timeClaim reads a NumericDate claim, the zero time when it is absent.
+func timeClaim(claims map[string]any, key string) time.Time {
+	sec, ok := claims[key].(float64)
+	if !ok || sec <= 0 {
+		return time.Time{}
+	}
+
+	return time.Unix(int64(sec), 0)
 }
 
 // stringsClaim reads a claim that is either a JSON array of strings or a
