@@ -12,9 +12,19 @@
 
 Each token is checked against its own issuer's key set, so one issuer's key never vouches for a token that claims another issuer. The verifier also validates back-channel logout tokens.
 
+The provider signs more than access tokens with the same key, and a logout revokes tokens by when they were issued. So a token is also refused:
+
+- **Without the claims `scope` and `azp`** (or RFC 9068's `client_id`), which ID tokens lack. Authentik sends `scope` since 2025.10; older versions are not supported.
+- **Without `iat`**, or with one in the future.
+- **When it is valid for longer than `OIDC_MAX_TOKEN_LIFETIME`** (24 hours): logouts would be forgotten before it ends.
+
+The caller only gets a 401. The log names the reason, once for each issuer, as it is a setting of the provider that refuses everyone.
+
+The provider is asked for its keys at most every 30 seconds, and for at most 10 seconds, however many tokens with a wrong signature arrive. A new signing key is therefore accepted up to 30 seconds late.
+
 With `OIDC_CACHE_DIR` the discovery documents and key sets are kept on disk and used while the provider cannot be reached ([Read-only caches](replica.md)).
 
-For tests, `oidcauth/oidctest` runs a fake provider that issues tokens.
+For tests, `oidcauth/oidctest` runs a fake provider that issues tokens. A test with a provider of its own must send `scope` and `azp`.
 
 ## The middleware: `auth`
 
@@ -38,6 +48,21 @@ The handler reads the caller with `auth.From(c)` or `auth.FromContext(ctx)`:
 | `ExpiresAt` | When the credential expires; zero for never |
 
 `IsOIDC()` is true for a sign-in with the provider with full access, which is what the token routes require.
+
+## Failed sign-ins: `auth.FailureLimiter`
+
+`auth.FailureLimiter` bounds how many credentials one client address can try: after `RATE_LIMIT_AUTH_FAILURES_PER_MINUTE` different rejected ones within a minute, it gets 429 with `Retry-After`.
+
+```go
+limiter := auth.NewFailureLimiter(cfg.AuthFailures, cfg.ProxyAuth.TrustedProxies.ClientAddr)
+authed := engine.Group("", limiter.Wrap(authenticate))
+```
+
+- Wrap the authentication itself, and only on routes that need one: any answer other than 401 counts as accepted.
+- Users behind one address don't lock each other out: a credential counts once however often it is sent, and one that was accepted within the last hour always passes. A new sign-in from that address has to wait.
+- An IPv6 address counts as its /64 network.
+- An address that is not known is not limited. That is so behind a proxy that forwards addresses but is missing in `TRUSTED_PROXIES`, where all clients would seem to be one.
+- Use `Allow` and `Record` where the token arrives later, such as in a WebSocket message.
 
 ## Client certificates: `proxyauth`
 
@@ -70,7 +95,9 @@ A service with its own list wraps its `userbus` handler in `userbus.DisableUsers
 
 ## Back-channel logouts: `logout`
 
-`logout.Service` applies sign-outs at the provider: those it receives as OIDC back-channel logout tokens, and those another service received, which arrive over `logoutbus` ([Message buses](buses.md#sign-outs-logout-and-logoutbus)). A logout revokes the provider's access tokens issued before it, and ends the service's own sessions started before it when it has any. Logouts are kept for `DefaultRetention` (24 hours).
+`logout.Service` applies sign-outs at the provider: those it receives as OIDC back-channel logout tokens, and those another service received, which arrive over `logoutbus` ([Message buses](buses.md#sign-outs-logout-and-logoutbus)). A logout revokes the provider's access tokens issued before it, and ends the service's own sessions started before it when it has any. Logouts are kept for `DefaultRetention` (48 hours).
+
+A logout that is forgotten too early lets the tokens it revoked work again. A service therefore checks its configuration with `logout.CheckRetention(retention, cfg.OIDC.MaxTokenLifetime)` at the start, and the API also passes the lifetime of its offline passes.
 
 `logout.ID(issuer, jti)` names a logout; it is part of the wire contract.
 

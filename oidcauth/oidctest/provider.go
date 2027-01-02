@@ -9,6 +9,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -18,11 +19,18 @@ import (
 
 // Provider is a fake OpenID provider backed by httptest.Server.
 type Provider struct {
-	Server   *httptest.Server
+	Server *httptest.Server
+	// Key signs the tokens and is served as the key set. Replace it between
+	// requests to change the provider's key.
 	Key      *rsa.PrivateKey
 	KeyID    string
 	ClientID string
+
+	keyFetches atomic.Int64
 }
+
+// KeyFetches returns how often the key set was fetched.
+func (p *Provider) KeyFetches() int64 { return p.keyFetches.Load() }
 
 // New starts a fake provider and registers cleanup on t.
 func New(tb testing.TB, clientID string) *Provider {
@@ -48,8 +56,9 @@ func New(tb testing.TB, clientID string) *Provider {
 		})
 	})
 	mux.HandleFunc("GET /jwks/", func(w http.ResponseWriter, _ *http.Request) {
+		p.keyFetches.Add(1)
 		writeJSON(w, jose.JSONWebKeySet{Keys: []jose.JSONWebKey{{
-			Key: &key.PublicKey, KeyID: p.KeyID, Algorithm: string(jose.RS256), Use: "sig",
+			Key: &p.Key.PublicKey, KeyID: p.KeyID, Algorithm: string(jose.RS256), Use: "sig",
 		}}})
 	})
 	p.Server = httptest.NewServer(mux)
@@ -63,14 +72,19 @@ func (p *Provider) Issuer() string {
 	return p.Server.URL + "/"
 }
 
-// Claims returns a valid default claim set for an access token.
+// Claims returns a valid default claim set for an access token, with the
+// scope and azp claims that tell it apart from an ID token, of a user who
+// signed in just now.
 func (p *Provider) Claims() map[string]any {
 	now := time.Now()
 
 	return map[string]any{
 		"iss":                p.Issuer(),
 		"aud":                p.ClientID,
+		"azp":                p.ClientID,
+		"scope":              "openid profile email",
 		"sub":                "user-123",
+		"auth_time":          now.Unix(),
 		"iat":                now.Unix(),
 		"nbf":                now.Unix(),
 		"exp":                now.Add(5 * time.Minute).Unix(),

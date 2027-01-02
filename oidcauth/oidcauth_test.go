@@ -1,10 +1,12 @@
 package oidcauth_test
 
 import (
+	"bytes"
 	"crypto/rand"
 	"crypto/rsa"
 	"encoding/base64"
 	"errors"
+	"log/slog"
 	"slices"
 	"strings"
 	"testing"
@@ -137,6 +139,43 @@ func TestVerify_Rejects(t *testing.T) {
 
 			return header + "." + parts[1] + "."
 		},
+		"id token": func() string {
+			c := p.Claims()
+			delete(c, "azp")
+			delete(c, "scope")
+
+			return p.Token(t, c)
+		},
+		"no scope": func() string {
+			c := p.Claims()
+			delete(c, "scope")
+
+			return p.Token(t, c)
+		},
+		"no client": func() string {
+			c := p.Claims()
+			delete(c, "azp")
+
+			return p.Token(t, c)
+		},
+		"no issue time": func() string {
+			c := p.Claims()
+			delete(c, "iat")
+
+			return p.Token(t, c)
+		},
+		"issued in the future": func() string {
+			c := p.Claims()
+			c["iat"] = time.Now().Add(3 * time.Minute).Unix()
+
+			return p.Token(t, c)
+		},
+		"too long-lived": func() string {
+			c := p.Claims()
+			c["exp"] = time.Now().Add(25 * time.Hour).Unix()
+
+			return p.Token(t, c)
+		},
 		"garbage": func() string { return "not-a-jwt" },
 	}
 
@@ -149,6 +188,102 @@ func TestVerify_Rejects(t *testing.T) {
 				t.Fatalf("expected ErrUnauthenticated, got %v", err)
 			}
 		})
+	}
+}
+
+func TestVerify_ClientIDClaim(t *testing.T) {
+	t.Parallel()
+	p := oidctest.New(t, clientID)
+
+	// As RFC 9068 names the client.
+	claims := p.Claims()
+	claims["client_id"] = claims["azp"]
+	delete(claims, "azp")
+
+	if _, err := newVerifier(t, p).Verify(t.Context(), p.Token(t, claims)); err != nil {
+		t.Error(err)
+	}
+}
+
+func TestVerify_AuthTime(t *testing.T) {
+	t.Parallel()
+	p := oidctest.New(t, clientID)
+	v := newVerifier(t, p)
+
+	claims := p.Claims()
+	claims["auth_time"] = 1_700_000_000
+
+	got, err := v.Verify(t.Context(), p.Token(t, claims))
+	if err != nil || got.AuthTime.Unix() != 1_700_000_000 {
+		t.Errorf("AuthTime = %s, %v", got.AuthTime, err)
+	}
+
+	delete(claims, "auth_time")
+
+	if got, err = v.Verify(t.Context(), p.Token(t, claims)); err != nil || !got.AuthTime.IsZero() {
+		t.Errorf("without the claim: %s, %v", got.AuthTime, err)
+	}
+}
+
+// A provider that leaves a claim out refuses everyone, so the log says why,
+// but not with every request.
+func TestVerify_LogsARefusedProviderTokenOnce(t *testing.T) {
+	t.Parallel()
+	p := oidctest.New(t, clientID)
+
+	var buf bytes.Buffer
+
+	v, err := oidcauth.New(t.Context(), oidcauth.Options{
+		Issuer: p.Issuer(), Audience: clientID, Log: slog.New(slog.NewTextHandler(&buf, nil)),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	claims := p.Claims()
+	delete(claims, "scope")
+
+	for range 3 {
+		if _, err := v.Verify(t.Context(), p.Token(t, claims)); err == nil {
+			t.Fatal("accepted")
+		}
+	}
+
+	if n := strings.Count(buf.String(), "scope or azp"); n != 1 {
+		t.Errorf("logged %d times: %s", n, buf.String())
+	}
+}
+
+func TestVerify_ForgedTokensDoNotReachTheProvider(t *testing.T) {
+	t.Parallel()
+
+	p, forger := oidctest.New(t, clientID), oidctest.New(t, clientID)
+	now := time.Now()
+
+	v, err := oidcauth.New(t.Context(), oidcauth.Options{
+		Issuer: p.Issuer(), Audience: clientID, Now: func() time.Time { return now },
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	for range 20 {
+		if _, err := v.Verify(t.Context(), forger.Token(t, p.Claims())); err == nil {
+			t.Fatal("a forged token was accepted")
+		}
+	}
+
+	if n := p.KeyFetches(); n != 1 {
+		t.Errorf("20 forged tokens fetched the keys %d times, want once", n)
+	}
+
+	// The provider changes its key: accepted after the interval.
+	p.Key = forger.Key
+
+	now = now.Add(31 * time.Second)
+
+	if _, err := v.Verify(t.Context(), p.Token(t, p.Claims())); err != nil {
+		t.Errorf("a token signed with the new key: %v", err)
 	}
 }
 

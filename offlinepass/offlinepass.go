@@ -51,12 +51,15 @@ type claims struct {
 	jwt.Claims
 
 	// OIDCIssuer is the issuer of the access token the pass was issued for.
-	OIDCIssuer string   `json:"oidc_iss"`
-	SID        string   `json:"sid,omitempty"`
-	Username   string   `json:"preferred_username"`
-	Email      string   `json:"email,omitempty"`
-	Name       string   `json:"name,omitempty"`
-	Groups     []string `json:"groups"`
+	OIDCIssuer string `json:"oidc_iss"`
+	// OIDCIssuedAt is the iat of that access token, which a logout revokes the
+	// pass by. Clouds before this claim leave it out.
+	OIDCIssuedAt *jwt.NumericDate `json:"oidc_iat,omitempty"`
+	SID          string           `json:"sid,omitempty"`
+	Username     string           `json:"preferred_username"`
+	Email        string           `json:"email,omitempty"`
+	Name         string           `json:"name,omitempty"`
+	Groups       []string         `json:"groups"`
 }
 
 // Issuer issues passes.
@@ -94,10 +97,15 @@ func (i *Issuer) Issue(p *oidcauth.Principal) (raw string, expires time.Time, er
 	now := i.now().Truncate(time.Second)
 	expires = now.Add(i.ttl)
 
+	var accessTokenIssued *jwt.NumericDate
+	if !p.IssuedAt.IsZero() {
+		accessTokenIssued = jwt.NewNumericDate(p.IssuedAt)
+	}
+
 	raw, err = jwt.Signed(i.signer).Claims(claims{
 		ID: uuid.NewString(), Issuer: TokenIssuer, Subject: p.Subject, Audience: jwt.Audience{audience},
 		IssuedAt: jwt.NewNumericDate(now), Expiry: jwt.NewNumericDate(expires),
-		OIDCIssuer: p.Issuer, SID: p.SID, Username: p.Username, Email: p.Email, Name: p.Name,
+		OIDCIssuer: p.Issuer, OIDCIssuedAt: accessTokenIssued, SID: p.SID, Username: p.Username, Email: p.Email, Name: p.Name,
 		Groups: append([]string{}, p.Groups...),
 	}).Serialize()
 	if err != nil {
@@ -188,9 +196,16 @@ func (v *Verifier) Verify(ctx context.Context, raw string) (oidcauth.Principal, 
 		return oidcauth.Principal{}, fmt.Errorf("%w: offline pass: %w", oidcauth.ErrUnauthenticated, err)
 	}
 
+	// By the access token's time, so a pass issued just before its logout
+	// reached the cloud is revoked too.
+	issuedAt := c.IssuedAt.Time()
+	if c.OIDCIssuedAt != nil {
+		issuedAt = c.OIDCIssuedAt.Time()
+	}
+
 	p := oidcauth.Principal{
 		Issuer: c.OIDCIssuer, Subject: c.Subject, Username: c.Username, Email: c.Email, Name: c.Name,
-		Groups: slices.Clone(c.Groups), IssuedAt: c.IssuedAt.Time(), ExpiresAt: c.Expiry.Time(), SID: c.SID, ReadOnly: true,
+		Groups: slices.Clone(c.Groups), IssuedAt: issuedAt, ExpiresAt: c.Expiry.Time(), SID: c.SID, ReadOnly: true,
 		Claims: map[string]any{},
 	}
 

@@ -80,4 +80,5 @@ Access tokens cannot be renewed offline. While online, a client therefore gets a
 
 - The cloud issues it with `Issuer.Issue`, only for the principal of an access token, and never accepts one.
 - A cache puts `offlinepass.Verifier` in front of its `oidcauth.Verifier` as `auth.Options.OIDC`. The principal is always `ReadOnly`.
+- A pass carries when its access token was issued (`oidc_iat`), and a logout revokes it by that time. Otherwise a pass issued just before the logout reached the cloud would survive it. Passes of a cloud before this claim count from when they were issued themselves.
 - `Options.Refuse` is required and must refuse users who were disabled. Together with the back-channel logouts it is the only way to end a pass early, and works once the cache has synced the change.

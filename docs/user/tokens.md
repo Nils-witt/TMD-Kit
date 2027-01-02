@@ -38,6 +38,17 @@ The service registers the scopes it offers and an `Authorizer`. A token never ex
 
 Every route needs a sign-in with the provider with full access: a static token never manages tokens, so a leaked one can't mint more. Owners manage their own tokens only. The service account routes are for members of the admin group (`Options.AdminGroup`, the service's `ADMIN_GROUP`), who can't manage other users' tokens. A service without MCP tokens passes a nil `MCPTokens`, and its MCP routes are left out.
 
+### Limits
+
+A static token outlives the access token it was issued with, so a stolen access token must not be enough to get one. `tokenhttp.Config`, embedded in `Options`, sets:
+
+- **`TOKEN_LOGIN_MAX_AGE`**: issuing needs a login at the provider within this time, by the `auth_time` of the access token. Renewing a token keeps it, so a stolen refresh token does not help either. Otherwise the answer is 403 with the problem type `urn:universam:problem:login-required`; the client signs in again with `prompt=login`.
+- **`TOKEN_MAX_LIFETIME`**: no token is valid for longer. A later `expires_at` is a 400, and a token without one gets the latest possible. Tokens issued before keep their expiry, also if they have none.
+
+The lists say what applies: `max_lifetime_seconds` (null for no limit) and `login_required`. `apitoken.Issue` and `Replace`, which services call themselves, are not limited.
+
+Every change is logged. `Options.OnChange` also gets it, for the service's audit log.
+
 ## Tables
 
 `tokens.Migrate` creates the tables with goose and its own version table, `tmd_kit_tokens_goose_db_version`. Run it after the service's own migrations. Released migrations are never edited: a change is a new migration.
